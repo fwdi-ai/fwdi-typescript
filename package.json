@@ -1,0 +1,51 @@
+{
+  "name": "@fwdi/sdk",
+  "version": "1.0.0-alpha.1",
+  "description": "Official TypeScript SDK for Forward Intelligence (api.fwdi.ai & bff.fwdi.ai)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fwdi-ai/fwdi-typescript.git"
+  },
+  "homepage": "https://www.forwardintelligence.ai/docs",
+  "keywords": [
+    "forward-intelligence",
+    "fwdi",
+    "sdk",
+    "inference",
+    "ai",
+    "deployments",
+    "typescript"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "verify": "npm run typecheck && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

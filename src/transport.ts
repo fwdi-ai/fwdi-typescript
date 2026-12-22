@@ -1,0 +1,247 @@
+import type { FetchLike, TokenProvider } from "./auth.js";
+import { parseApiError } from "./errors.js";
+import type { PaginationMeta, RequestOptions } from "./types.js";
+
+export type SleepFn = (ms: number) => Promise<void>;
+
+export interface TransportConfig {
+  baseUrl: string;
+  audience: string;
+  tokenProvider?: TokenProvider;
+  orgId?: string;
+  maxAttempts?: number;
+  fetch?: FetchLike;
+  sleep?: SleepFn;
+}
+
+export interface HttpRequestParams extends RequestOptions {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  path: string;
+  query?: Record<string, string | number | boolean | string[] | undefined>;
+  body?: unknown;
+  idempotent?: boolean;
+}
+
+const defaultSleep: SleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function generateIdempotencyKey(): string {
+  const g = globalThis as { crypto?: { randomUUID?: () => string } };
+  if (g.crypto?.randomUUID) {
+    return `fwdi-${g.crypto.randomUUID()}`;
+  }
+  return `fwdi-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export class ForwardHttpTransport {
+  readonly baseUrl: string;
+  readonly audience: string;
+  private readonly tokenProvider?: TokenProvider;
+  private readonly orgId?: string;
+  private readonly maxAttempts: number;
+  private readonly fetchImpl: FetchLike;
+  private readonly sleepFn: SleepFn;
+
+  constructor(cfg: TransportConfig) {
+    this.baseUrl = cfg.baseUrl.replace(/\/+$/, "");
+    this.audience = cfg.audience.replace(/\/+$/, "");
+    this.tokenProvider = cfg.tokenProvider;
+    this.orgId = cfg.orgId?.trim() || undefined;
+    this.maxAttempts = cfg.maxAttempts ?? 3;
+    this.fetchImpl = cfg.fetch ?? globalThis.fetch.bind(globalThis);
+    this.sleepFn = cfg.sleep ?? defaultSleep;
+  }
+
+  private buildUrl(path: string, query?: HttpRequestParams["query"]): string {
+    const cleanPath = path.startsWith("/") ? path : `/${path}`;
+    const url = new URL(`${this.baseUrl}${cleanPath}`);
+    if (query) {
+      for (const [key, value] of Object.entries(query)) {
+        if (value === undefined) continue;
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            url.searchParams.append(key, item);
+          }
+        } else {
+          url.searchParams.set(key, String(value));
+        }
+      }
+    }
+    return url.toString();
+  }
+
+  async requestRaw(params: HttpRequestParams): Promise<Response> {
+    const method = params.method;
+    const url = this.buildUrl(params.path, params.query);
+    const canRetry = method === "GET" || method === "PUT" || method === "DELETE" || Boolean(params.idempotent);
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      ...(params.headers ?? {}),
+    };
+    if (this.orgId) {
+      headers["X-Organization-Id"] = this.orgId;
+    }
+    if (params.ifMatch) {
+      headers["If-Match"] = params.ifMatch;
+    }
+    if (params.idempotent) {
+      const hasKey = Object.keys(headers).some((k) => k.toLowerCase() === "idempotency-key");
+      if (!hasKey) {
+        headers["Idempotency-Key"] = params.idempotencyKey ?? generateIdempotencyKey();
+      }
+    } else if (params.idempotencyKey) {
+      headers["Idempotency-Key"] = params.idempotencyKey;
+    }
+
+    let serializedBody: string | undefined;
+    if (params.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      serializedBody = JSON.stringify(params.body);
+    }
+
+    let refreshedToken = false;
+    let attempt = 0;
+
+    while (true) {
+      attempt += 1;
+      if (this.tokenProvider) {
+        const token = await this.tokenProvider.getToken(this.audience, refreshedToken);
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+      }
+
+      const resp = await this.fetchImpl(url, {
+        method,
+        headers,
+        body: serializedBody,
+        signal: params.signal,
+      });
+
+      if (resp.ok) {
+        return resp;
+      }
+
+      if (resp.status === 401 && this.tokenProvider && !refreshedToken && attempt < this.maxAttempts) {
+        refreshedToken = true;
+        continue;
+      }
+
+      const err = await parseApiError(resp);
+      const isTransientStatus =
+        resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
+      if (canRetry && err.retryable && isTransientStatus && attempt < this.maxAttempts) {
+        const delayMs =
+          err.retryAfterSeconds !== null
+            ? Math.max(0, err.retryAfterSeconds * 1000)
+            : Math.min(500 * 2 ** (attempt - 1), 10_000);
+        await this.sleepFn(delayMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  async requestJson<T>(params: HttpRequestParams): Promise<{ data: T; response: Response }> {
+    const response = await this.requestRaw(params);
+    const data = (await response.json()) as T;
+    return { data, response };
+  }
+
+  async *paginateCursor<T>(
+    path: string,
+    itemsKey: string,
+    opts?: { limit?: number; query?: HttpRequestParams["query"]; signal?: AbortSignal },
+  ): AsyncGenerator<{ items: T[]; page: number }, void, void> {
+    let cursor: string | null = null;
+    let page = 0;
+    while (true) {
+      const query: HttpRequestParams["query"] = {
+        ...(opts?.query ?? {}),
+        limit: opts?.limit ?? 50,
+        ...(cursor ? { after: cursor } : {}),
+      };
+      const resp: { data: Record<string, unknown> & PaginationMeta; response: Response } = await this.requestJson<
+        Record<string, unknown> & PaginationMeta
+      >({
+        method: "GET",
+        path,
+        query,
+        signal: opts?.signal,
+      });
+      const { data } = resp;
+      page += 1;
+      const rawItems = data[itemsKey];
+      const items = Array.isArray(rawItems) ? (rawItems as T[]) : [];
+      yield { items, page };
+      if (!data.hasMore || typeof data.nextCursor !== "string" || !data.nextCursor) {
+        break;
+      }
+      cursor = data.nextCursor;
+    }
+  }
+
+  async waitForLifecycle<T extends { status?: string | null; observedState?: string | null }>(
+    path: string,
+    opts?: {
+      terminalStates?: string[];
+      maxPolls?: number;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ resource: T; polls: number }> {
+    const terminal = new Set(
+      (opts?.terminalStates ?? ["running", "succeeded", "completed", "failed", "cancelled", "deleted"]).map((s) =>
+        s.toLowerCase(),
+      ),
+    );
+    const maxPolls = opts?.maxPolls ?? 60;
+    let polls = 0;
+    while (polls < maxPolls) {
+      polls += 1;
+      const result: { data: T; response: Response } = await this.requestJson<T>({
+        method: "GET",
+        path,
+        signal: opts?.signal,
+      });
+      const currentStatus = String(result.data.status ?? result.data.observedState ?? "")
+        .trim()
+        .toLowerCase();
+      if (terminal.has(currentStatus)) {
+        return { resource: result.data, polls };
+      }
+      const rawPollAfter = result.response.headers.get("x-poll-after");
+      const pollSec = rawPollAfter ? Number(rawPollAfter) : 1;
+      const delayMs = Number.isFinite(pollSec) && pollSec >= 0 ? pollSec * 1000 : 1000;
+      await this.sleepFn(delayMs);
+    }
+    throw new Error(`Resource ${path} did not reach a terminal state after ${maxPolls} polls.`);
+  }
+
+  async *streamSSE<T>(params: HttpRequestParams): AsyncGenerator<T, void, void> {
+    const resp = await this.requestRaw({
+      ...params,
+      headers: { Accept: "text/event-stream", ...(params.headers ?? {}) },
+    });
+    if (!resp.body) return;
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          yield JSON.parse(payload) as T;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+}

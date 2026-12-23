@@ -2,13 +2,17 @@
 
 Official zero-runtime-dependency TypeScript SDK for **Forward Intelligence** (`https://api.fwdi.ai` & `https://bff.fwdi.ai`). Runs natively on Node 20+, Bun, Deno, Cloudflare Workers, and browsers.
 
+Version **0.1.0** targets the **v1** API and conformance contract `1.0.0-alpha.1`. During 0.x, minor releases may change method signatures, result types and preview operations. Pin the version in automated workflows.
+
 ## Install
 
 ```bash
-npm install @fwdi/sdk
+npm install --save-exact @fwdi/sdk@0.1.0
 ```
 
 ## Quick Start (Scoped Service Account)
+
+Set `FWDI_CLIENT_ID` and `FWDI_CLIENT_SECRET` in a server-side process. Grant only `deployments:read` and `models:read` for this example. Keep service credentials out of browser bundles. Run the following as an ES module.
 
 ```ts
 import { ForwardClient } from "@fwdi/sdk";
@@ -17,29 +21,29 @@ const client = new ForwardClient({
   clientId: process.env.FWDI_CLIENT_ID,
   clientSecret: process.env.FWDI_CLIENT_SECRET,
 });
-
-// Control plane (bff.fwdi.ai) — automatically mints an audience-scoped JWT
-for await (const dep of client.deployments.iterate({ labels: { env: "prod" } })) {
-  console.log(dep.id, dep.status);
-}
-
-// Inference data plane (api.fwdi.ai) — automatically mints a separate audience-scoped JWT
-for await (const chunk of client.inference.chat.completions.stream({
-  model: "open/qwen3.8-flash",
-  messages: [{ role: "user", content: "Summarize this contract clause." }],
-})) {
-  process.stdout.write(String(chunk.choices?.[0]?.delta?.content ?? ""));
-}
+const page = await client.deployments.list({ limit: 1 });
+const models = await client.inference.models.list();
+console.log(page.deployments.length, models.data.length);
 ```
 
 ## Keyless GitHub Actions OIDC
 
+Grant the job `id-token: write`, configure a GitHub federation rule for the repository and workflow, and supply only the service account ID in `FWDI_CLIENT_ID`. Leave `FWDI_CLIENT_SECRET` unset.
+
 ```ts
+import { ForwardClient } from "@fwdi/sdk";
+
 const client = new ForwardClient({
   clientId: process.env.FWDI_CLIENT_ID,
   oidcProvider: "github_actions",
 });
+const models = await client.inference.models.list();
+console.log(models.data.length);
 ```
+
+## Errors and limits
+
+Use `client.deployments.iterate()` to read all pages. Handle `ForwardApiError` using `statusCode`, `code` and `requestId`. Check credentials after a 401 and the required scope after a 403. For a 429, respect `retryAfterSeconds` before scheduling more work. Avoid logging request bodies and credentials.
 
 ## Features
 

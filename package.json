@@ -1,12 +1,12 @@
 {
   "name": "@fwdi/sdk",
-  "version": "1.0.0-alpha.1",
+  "version": "0.1.0",
   "description": "Official TypeScript SDK for Forward Intelligence (api.fwdi.ai & bff.fwdi.ai)",
   "license": "Apache-2.0",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/fwdi-ai/fwdi-typescript.git"
+    "url": "git+https://github.com/fwdi-ai/fwdi-typescript.git"
   },
   "homepage": "https://www.forwardintelligence.ai/docs",
   "keywords": [
@@ -47,5 +47,9 @@
     "tsup": "^8.5.0",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

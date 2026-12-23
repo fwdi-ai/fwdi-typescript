@@ -2,25 +2,115 @@ name: Publish @fwdi/sdk to npm
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: npm-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    if: github.repository == 'fwdi-ai/fwdi-typescript'
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check source and run conformance
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+            test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          else
+            test "$GITHUB_REF" = refs/heads/test || test "$GITHUB_REF" = refs/heads/main
+          fi
+          test "$(node -p 'require("./package.json").name')" = '@fwdi/sdk'
+          npm ci --ignore-scripts
+          npm run verify
+      - name: Pack, scan and check the installed examples
+        id: pack
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          package="fwdi-sdk-$version.tgz"
+          npm pack --ignore-scripts
+          curl -fsSL https://raw.githubusercontent.com/fwdi-ai/fwdi-python/299af7c683d4bac9212404d8bd098260ddf7aa07/scripts/scan_dist_artifacts.py -o scanner.py
+          echo 'fc5bae78fee787cec9d147f182f63c1af699ffaa725c6f9a308c5d4564fd57b4  scanner.py' | sha256sum -c -
+          python3 -I scanner.py "$package"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$package" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          bash scripts/check-install.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-candidate
+          path: fwdi-sdk-*.tgz
+          if-no-files-found: error
+
+  qualify:
+    needs: candidate
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/qualify-test.yml
+    with:
+      sha256: ${{ needs.candidate.outputs.sha256 }}
+      version: ${{ needs.candidate.outputs.version }}
+
   publish:
+    needs: [candidate, qualify]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-candidate
+      - name: Publish the qualified archive with npm trusted publishing
+        env:
+          EXPECTED: ${{ needs.candidate.outputs.sha256 }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+        run: |
+          package="fwdi-sdk-$VERSION.tgz"
+          echo "$EXPECTED  $package" | sha256sum -c -
+          npm install -g --ignore-scripts npm@11.21.3
+          npm publish "./$package" --ignore-scripts --provenance --access public
+
+  verify-registry:
+    needs: [candidate, publish]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          registry-url: "https://registry.npmjs.org"
-      - run: npm ci || npm install
-      - run: npm run verify
-      - name: Publish with npm OIDC provenance
-        run: npm publish --provenance --access public
+          node-version: 24
+      - name: Verify registry bytes, signatures and provenance
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          EXPECTED: ${{ needs.candidate.outputs.sha256 }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+        run: |
+          npm init -y
+          for retry in {1..6}; do
+            npm view "@fwdi/sdk@$VERSION" dist.attestations --json --prefer-online | jq -e '.provenance.predicateType' && break
+            sleep 10
+          done
+          npm view "@fwdi/sdk@$VERSION" dist.attestations --json --prefer-online | jq -e '.provenance.predicateType'
+          npm pack --ignore-scripts "@fwdi/sdk@$VERSION"
+          echo "$EXPECTED  fwdi-sdk-$VERSION.tgz" | sha256sum -c -
+          npm install --ignore-scripts --save-exact "@fwdi/sdk@$VERSION"
+          npm audit signatures
+          node --input-type=module -e 'import { ForwardClient } from "@fwdi/sdk"; new ForwardClient()'

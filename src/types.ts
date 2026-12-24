@@ -191,6 +191,14 @@ export interface CreateBatchJobRequest {
   [key: string]: unknown;
 }
 
+export interface CreateFileBatchRequest {
+  input_file_id: string;
+  endpoint?: string;
+  completion_window?: string;
+  metadata?: Record<string, string>;
+  [key: string]: unknown;
+}
+
 export interface BatchJobRecord {
   id: string;
   status: string;

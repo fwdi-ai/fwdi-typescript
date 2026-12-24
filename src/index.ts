@@ -1,5 +1,6 @@
 export {
   DEFAULT_AUTH_URL,
+  DEFAULT_K8S_SA_TOKEN_PATH,
   JWT_TOKEN_TYPE_URI,
   OAUTH_TOKEN_EXCHANGE_GRANT,
   ServiceAccountTokenProvider,

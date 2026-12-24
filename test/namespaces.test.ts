@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { ForwardApiError, ForwardClient, type FetchLike } from "../src/index.js";
+import { ForwardApiError, ForwardClient, ServiceAccountTokenProvider, type FetchLike } from "../src/index.js";
 
 interface RecordedRequest {
   method: string;
@@ -457,7 +460,7 @@ describe("New ForwardClient namespaces (files, usage, keys, clusters, sandboxes,
           secret: "fwk_rotated_secret_abcdef123456",
         });
       }
-      if (req.host === "api.fwdi.ai" && req.method === "GET" && req.pathname === "/health") {
+      if (req.host === "api.fwdi.ai" && req.method === "GET" && req.pathname === "/v1/models") {
         expect(req.headers.get("authorization")).toBe("Bearer fwk_rotated_secret_abcdef123456");
         if (!verifyHealthy) {
           return Response.json(
@@ -465,7 +468,7 @@ describe("New ForwardClient namespaces (files, usage, keys, clusters, sandboxes,
             { status: 401 },
           );
         }
-        return Response.json({ status: "ok" });
+        return Response.json({ object: "list", data: [{ id: "grid-auto" }] });
       }
       if (req.host === "bff.fwdi.ai" && req.method === "DELETE" && req.pathname.startsWith("/v1/keys/")) {
         const id = decodeURIComponent(req.pathname.slice("/v1/keys/".length));
@@ -950,5 +953,86 @@ describe("New ForwardClient namespaces (evals, traces, volumes, templates, apps,
     expect(apiErr.code).toBe("MISSING_SCOPE");
     expect(apiErr.missingScope).toBe("training:write");
     expect(apiErr.requestId).toBe("req_scope_123");
+  });
+
+  it("falls back to bff /v1/agents/* on 404, routes file-backed batches to /v1/batches, deduplicates concurrent SA token exchanges, and reads kubernetes OIDC token files", async () => {
+    const { client } = createHarness((req) => {
+      if (req.host === "api.fwdi.ai" && req.pathname.startsWith("/v1/agent/")) {
+        return Response.json({ code: "NOT_FOUND", message: "Not Found" }, { status: 404 });
+      }
+      if (req.host === "bff.fwdi.ai" && req.method === "POST" && req.pathname === "/v1/agents/estimate") {
+        return Response.json({ p50_usd: 1.08, confidence: "high" });
+      }
+      if (req.host === "bff.fwdi.ai" && req.method === "POST" && req.pathname === "/v1/agents/delegate") {
+        return Response.json({ run_id: "run_bff_1", status: "queued" });
+      }
+      if (req.host === "bff.fwdi.ai" && req.method === "GET" && req.pathname === "/v1/agents/runs/run_bff_1/receipt") {
+        return Response.json({ run_id: "run_bff_1", total_acu: 0.4 });
+      }
+      if (req.host === "bff.fwdi.ai" && req.method === "POST" && req.pathname === "/v1/batches") {
+        expect((req.jsonBody as Record<string, unknown>).input_file_id).toBe("file-abc");
+        return Response.json({ id: "batch_file_1", status: "validating" });
+      }
+      if (req.host === "bff.fwdi.ai" && req.method === "GET" && req.pathname === "/v1/batches") {
+        return Response.json({ data: [{ id: "batch_file_1", status: "validating" }] });
+      }
+      return Response.json({ code: "NOT_FOUND", message: `Unhandled ${req.host}${req.pathname}` }, { status: 404 });
+    });
+
+    const est = await client.agents.estimate({ goal: "fallback check" });
+    expect((est as Record<string, unknown>).p50_usd).toBe(1.08);
+    const run = await client.agents.delegate({ goal: "fallback run" });
+    expect(run.run_id).toBe("run_bff_1");
+    const rec = await client.agents.getReceipt("run_bff_1");
+    expect(rec.total_acu).toBe(0.4);
+
+    const fb = await client.batches.create({ input_file_id: "file-abc" });
+    expect(fb.id).toBe("batch_file_1");
+    const listOai = await client.batches.listOpenAI();
+    expect(listOai.data?.[0]?.id).toBe("batch_file_1");
+
+    // Single-flight deduplication on concurrent token exchanges
+    let tokenCalls = 0;
+    const provider = new ServiceAccountTokenProvider({
+      clientId: "svc_sf",
+      clientSecret: "fwsa_sf_secret_123456",
+      authUrl: "https://auth.fwdi.ai",
+      fetch: async () => {
+        tokenCalls += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        return Response.json({ access_token: `tok_${tokenCalls}`, expires_in: 900 });
+      },
+    });
+    const tokens = await Promise.all([
+      provider.getToken("https://bff.fwdi.ai"),
+      provider.getToken("https://bff.fwdi.ai"),
+      provider.getToken("https://bff.fwdi.ai"),
+    ]);
+    expect(tokenCalls).toBe(1);
+    expect(tokens).toEqual(["tok_1", "tok_1", "tok_1"]);
+
+    // Kubernetes OIDC projected ServiceAccount token file read
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fwdi-k8s-sa-"));
+    const tokFile = path.join(tmpDir, "token");
+    fs.writeFileSync(tokFile, "eyJhbGciOiJSUzI1NiJ9.k8s.sig\n", "utf8");
+    try {
+      let capturedSubjectToken = "";
+      const k8sProvider = new ServiceAccountTokenProvider({
+        clientId: "svc_k8s",
+        oidcProvider: "kubernetes",
+        subjectTokenPath: tokFile,
+        authUrl: "https://auth.fwdi.ai",
+        fetch: async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { subject_token?: string };
+          capturedSubjectToken = String(parsed.subject_token ?? "");
+          return Response.json({ access_token: "tok_k8s_exchanged", expires_in: 900 });
+        },
+      });
+      const exchanged = await k8sProvider.getToken("https://bff.fwdi.ai");
+      expect(capturedSubjectToken).toBe("eyJhbGciOiJSUzI1NiJ9.k8s.sig");
+      expect(exchanged).toBe("tok_k8s_exchanged");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

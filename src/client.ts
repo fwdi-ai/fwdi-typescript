@@ -54,6 +54,7 @@ import type {
   CreateApiKeyRequest,
   CreateBatchJobRequest,
   CreateDeploymentRequest,
+  CreateFileBatchRequest,
   CreateSandboxRequest,
   CreateServiceAccountCredentialRequest,
   CreateServiceAccountCredentialResponse,
@@ -300,6 +301,7 @@ export interface ForwardClientOptions {
   clientSecret?: string;
   oidcProvider?: "github_actions" | "kubernetes";
   subjectToken?: string | (() => Promise<string>);
+  subjectTokenPath?: string;
   tokenProvider?: TokenProvider;
   baseUrl?: string;
   gridBaseUrl?: string;
@@ -344,12 +346,13 @@ export class ForwardClient {
     let provider = opts.tokenProvider;
     const clientId = opts.clientId ?? env?.FWDI_CLIENT_ID;
     const clientSecret = opts.clientSecret ?? env?.FWDI_CLIENT_SECRET;
-    if (!provider && clientId && (clientSecret || opts.oidcProvider || opts.subjectToken)) {
+    if (!provider && clientId && (clientSecret || opts.oidcProvider || opts.subjectToken || opts.subjectTokenPath)) {
       provider = new ServiceAccountTokenProvider({
         clientId,
         clientSecret,
         oidcProvider: opts.oidcProvider,
         subjectToken: opts.subjectToken,
+        subjectTokenPath: opts.subjectTokenPath,
         authUrl: this.authUrl,
         scopes: opts.scopes,
         fetch: opts.fetch,
@@ -556,7 +559,27 @@ export class ForwardClient {
         });
         return data;
       },
-      create: async (req: CreateBatchJobRequest, opts?: RequestOptions): Promise<BatchJobRecord> => {
+      create: async (
+        req: CreateBatchJobRequest | CreateFileBatchRequest,
+        opts?: RequestOptions,
+      ): Promise<BatchJobRecord> => {
+        const isFileBacked = "input_file_id" in req && typeof req.input_file_id === "string" && !("inputUri" in req && req.inputUri);
+        if (isFileBacked) {
+          const payload = {
+            input_file_id: req.input_file_id,
+            endpoint: req.endpoint ?? "/v1/chat/completions",
+            completion_window: req.completion_window ?? "24h",
+            ...(req.metadata ? { metadata: req.metadata } : {}),
+          };
+          const { data } = await grid.requestJson<BatchJobRecord>({
+            method: "POST",
+            path: "/v1/batches",
+            body: payload,
+            idempotent: true,
+            ...opts,
+          });
+          return data;
+        }
         const { data } = await grid.requestJson<BatchJobRecord>({
           method: "POST",
           path: "/v1/batch/jobs",
@@ -566,13 +589,37 @@ export class ForwardClient {
         });
         return data;
       },
-      cancel: async (jobId: string, opts?: RequestOptions): Promise<BatchJobRecord> => {
-        const { data } = await grid.requestJson<BatchJobRecord>({
-          method: "POST",
-          path: `/v1/batch/jobs/${encodeURIComponent(jobId)}/cancel`,
+      listOpenAI: async (
+        params?: { limit?: number; after?: string },
+        opts?: RequestOptions,
+      ): Promise<BatchJobListResponse> => {
+        const { data } = await grid.requestJson<BatchJobListResponse>({
+          method: "GET",
+          path: "/v1/batches",
+          query: params,
           ...opts,
         });
         return data;
+      },
+      cancel: async (jobId: string, opts?: RequestOptions): Promise<BatchJobRecord> => {
+        try {
+          const { data } = await grid.requestJson<BatchJobRecord>({
+            method: "POST",
+            path: `/v1/batch/jobs/${encodeURIComponent(jobId)}/cancel`,
+            ...opts,
+          });
+          return data;
+        } catch (err) {
+          if (err instanceof ForwardApiError && err.statusCode === 404) {
+            const { data } = await grid.requestJson<BatchJobRecord>({
+              method: "POST",
+              path: `/v1/batches/${encodeURIComponent(jobId)}/cancel`,
+              ...opts,
+            });
+            return data;
+          }
+          throw err;
+        }
       },
       wait: async (jobId: string, opts?: LifecycleWaitOptions): Promise<BatchJobRecord> => {
         const { resource } = await grid.waitForLifecycle<BatchJobRecord>(
@@ -591,6 +638,36 @@ export class ForwardClient {
   get agents() {
     const api = this.apiTransport;
     const grid = this.gridTransport;
+
+    const agentRequest = async <T>(
+      method: "GET" | "POST",
+      apiPath: string,
+      gridPath: string,
+      body?: unknown,
+      opts?: RequestOptions & { idempotent?: boolean },
+    ): Promise<T> => {
+      try {
+        const { data } = await api.requestJson<T>({
+          method,
+          path: apiPath,
+          ...(body !== undefined ? { body } : {}),
+          ...opts,
+        });
+        return data;
+      } catch (err) {
+        if (err instanceof ForwardApiError && err.statusCode === 404) {
+          const { data } = await grid.requestJson<T>({
+            method,
+            path: gridPath,
+            ...(body !== undefined ? { body } : {}),
+            ...opts,
+          });
+          return data;
+        }
+        throw err;
+      }
+    };
+
     return {
       catalog: async (opts?: RequestOptions): Promise<AgentCatalogResponse> => {
         const { data } = await grid.requestJson<AgentCatalogResponse>({
@@ -607,24 +684,13 @@ export class ForwardClient {
           tier_policy: (req.tier_policy ?? "flash_first").replace(/-/g, "_"),
           history_length: req.history_length ?? 0,
         };
-        const { data } = await api.requestJson<AgentEstimateResponse>({
-          method: "POST",
-          path: "/v1/agent/estimate",
-          body: payload,
-          ...opts,
-        });
-        return data;
+        return agentRequest<AgentEstimateResponse>("POST", "/v1/agent/estimate", "/v1/agents/estimate", payload, opts);
       },
-      delegate: async (req: AgentDelegateRequest, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "POST",
-          path: "/v1/agent/delegate",
-          body: req,
+      delegate: async (req: AgentDelegateRequest, opts?: RequestOptions): Promise<AgentRunRecord> =>
+        agentRequest<AgentRunRecord>("POST", "/v1/agent/delegate", "/v1/agents/delegate", req, {
           idempotent: true,
           ...opts,
-        });
-        return data;
-      },
+        }),
       listRuns: async (params?: { limit?: number }, opts?: RequestOptions): Promise<AgentRunListResponse> => {
         const { data } = await grid.requestJson<AgentRunListResponse>({
           method: "GET",
@@ -635,60 +701,70 @@ export class ForwardClient {
         return data;
       },
       getRun: async (runId: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "GET",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentRunRecord>("GET", `/v1/agent/runs/${enc}`, `/v1/agents/runs/${enc}`, undefined, opts);
       },
       getRunByIdempotencyKey: async (idempotencyKey: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "GET",
-          path: `/v1/agent/runs/by-idempotency/${encodeURIComponent(idempotencyKey)}`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(idempotencyKey);
+        return agentRequest<AgentRunRecord>(
+          "GET",
+          `/v1/agent/runs/by-idempotency/${enc}`,
+          `/v1/agents/runs/by-idempotency/${enc}`,
+          undefined,
+          opts,
+        );
       },
       getReceipt: async (runId: string, opts?: RequestOptions): Promise<AgentReceiptRecord> => {
-        const { data } = await api.requestJson<AgentReceiptRecord>({
-          method: "GET",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}/receipt`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentReceiptRecord>(
+          "GET",
+          `/v1/agent/runs/${enc}/receipt`,
+          `/v1/agents/runs/${enc}/receipt`,
+          undefined,
+          opts,
+        );
       },
       resume: async (runId: string, req: AgentResumeRequest, opts?: RequestOptions): Promise<AgentRunRecord> => {
         const body: Record<string, unknown> = { decision: req.decision };
         if (req.note !== undefined) {
           body.note = req.note;
         }
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "POST",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}/resume`,
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentRunRecord>(
+          "POST",
+          `/v1/agent/runs/${enc}/resume`,
+          `/v1/agents/runs/${enc}/resume`,
           body,
-          ...opts,
-        });
-        return data;
+          opts,
+        );
       },
       cancel: async (runId: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "POST",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}/cancel`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentRunRecord>(
+          "POST",
+          `/v1/agent/runs/${enc}/cancel`,
+          `/v1/agents/runs/${enc}/cancel`,
+          undefined,
+          opts,
+        );
       },
       wait: async (runId: string, opts?: LifecycleWaitOptions): Promise<AgentRunRecord> => {
-        const { resource } = await api.waitForLifecycle<AgentRunRecord>(
-          `/v1/agent/runs/${encodeURIComponent(runId)}`,
-          {
-            terminalStates: opts?.terminalStates ?? DEFAULT_AGENT_TERMINAL_STATES,
-            maxPolls: opts?.maxPolls,
-            signal: opts?.signal,
-          },
-        );
-        return resource;
+        const enc = encodeURIComponent(runId);
+        const waitOpts = {
+          terminalStates: opts?.terminalStates ?? DEFAULT_AGENT_TERMINAL_STATES,
+          maxPolls: opts?.maxPolls,
+          signal: opts?.signal,
+        };
+        try {
+          const { resource } = await api.waitForLifecycle<AgentRunRecord>(`/v1/agent/runs/${enc}`, waitOpts);
+          return resource;
+        } catch (err) {
+          if (err instanceof ForwardApiError && err.statusCode === 404) {
+            const { resource } = await grid.waitForLifecycle<AgentRunRecord>(`/v1/agents/runs/${enc}`, waitOpts);
+            return resource;
+          }
+          throw err;
+        }
       },
     };
   }
@@ -1108,7 +1184,7 @@ export class ForwardClient {
           try {
             const { data } = await probeTransport.requestJson<Record<string, unknown>>({
               method: "GET",
-              path: "/health",
+              path: "/v1/models",
               signal: opts?.signal,
             });
             verification = data;

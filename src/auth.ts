@@ -52,15 +52,20 @@ async function fetchGithubActionsOidcToken(audience: string, fetchImpl: FetchLik
 }
 
 async function readKubernetesServiceAccountToken(tokenPath: string): Promise<string> {
-  let fsPromises: { readFile(path: string, encoding: string): Promise<string> };
+  let raw: string;
   try {
-    fsPromises = await import("node:fs/promises");
-  } catch {
+    const fsPromises = await import("node:fs/promises");
+    raw = await fsPromises.readFile(tokenPath, "utf8");
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && (err as { code?: string }).code === "ENOENT") {
+      throw new Error(`Kubernetes ServiceAccount token file not found: ${tokenPath}`);
+    }
     throw new Error(
-      "Kubernetes OIDC token file reading requires a Node/Bun server runtime with node:fs/promises; pass `subjectToken` explicitly in browser/edge runtimes.",
+      `Failed reading Kubernetes ServiceAccount token from ${tokenPath} (pass \`subjectToken\` explicitly in browser/edge runtimes): ${
+        err instanceof Error ? err.message : String(err)
+      }`,
     );
   }
-  const raw = await fsPromises.readFile(tokenPath, "utf8");
   const token = raw.trim();
   if (!token) {
     throw new Error(`Kubernetes ServiceAccount token file is empty: ${tokenPath}`);

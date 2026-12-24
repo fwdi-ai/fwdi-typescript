@@ -5,27 +5,294 @@ import {
   StaticBearerTokenProvider,
   type TokenProvider,
 } from "./auth.js";
+import { ForwardApiError, maskSecret, redactSecrets } from "./errors.js";
 import { ForwardHttpTransport, type SleepFn } from "./transport.js";
 import type {
+  AddFederationRuleRequest,
+  AgentCatalogResponse,
   AgentDelegateRequest,
+  AgentEstimateRequest,
+  AgentEstimateResponse,
+  AgentReceiptRecord,
+  AgentResumeRequest,
+  AgentRunListResponse,
   AgentRunRecord,
+  ApiKeyCreateResponse,
+  ApiKeyListResponse,
+  ApiKeyRevokeResponse,
+  ApiKeyRotateResponse,
+  ApproveTrainingPlanRequest,
+  AuditExportQuery,
   BatchJobListResponse,
   BatchJobRecord,
   ChatCompletionChunk,
   ChatCompletionRequest,
   ChatCompletionResponse,
+  ClusterAddonsResponse,
+  ClusterAuditLogsQuery,
+  ClusterAuditLogsResponse,
+  ClusterEventsResponse,
+  ClusterHardwareFaultsQuery,
+  ClusterHardwareFaultsResponse,
+  ClusterHealthResponse,
+  ClusterKubeconfigQuery,
+  ClusterKubeconfigResponse,
+  ClusterListResponse,
+  ClusterMaintenanceQuery,
+  ClusterMaintenanceResponse,
+  ClusterRecord,
+  ClusterSlaQuery,
+  ClusterSlaResponse,
+  ComputeAllocationListResponse,
+  ComputeAllocationRecord,
+  ComputeExecRequest,
+  ComputeExecResponse,
+  ComputeLaunchRequest,
+  ComputeSkuListResponse,
+  ComputeSkuQuery,
+  ComputeTerminateResponse,
+  CreateApiKeyRequest,
+  CreateBatchJobRequest,
   CreateDeploymentRequest,
+  CreateSandboxRequest,
+  CreateServiceAccountCredentialRequest,
+  CreateServiceAccountCredentialResponse,
+  CreateServiceAccountRequest,
+  CreateServiceAccountResponse,
+  CreateVolumeRequest,
   DeploymentListResponse,
   DeploymentRecord,
+  EndpointHealthStatus,
+  EvalLeaderboardQuery,
+  EvalLeaderboardResponse,
+  FederationRuleDeleteResponse,
+  FederationRuleListResponse,
   FederationRuleRecord,
+  FileDeleteResponse,
+  FileListResponse,
+  FileRecord,
+  HealthCheckResult,
+  HostedAppApprovalDecisionRequest,
+  HostedAppApprovalDecisionResponse,
+  HostedAppApprovalsResponse,
+  HostedAppListResponse,
+  HostedAppRecord,
+  HostedEvalListResponse,
+  HostedEvalRunRecord,
+  HostedEvalRunRequest,
+  IngestTraceRequest,
+  LifecycleWaitOptions,
   ModelRecord,
+  NonGenerativeEvalRequest,
+  NonGenerativeEvalResponse,
+  PauseTrainingJobRequest,
+  PolicyDiffResult,
+  PolicyDocument,
+  PolicyDomain,
+  PolicyFieldChange,
+  PromoteTraceRequest,
+  PromoteTraceResponse,
+  PublicStatusResponse,
   RequestOptions,
+  RotateApiKeyRequest,
+  SandboxDeleteResponse,
+  SandboxExecRequest,
+  SandboxExecResponse,
+  SandboxForkRequest,
+  SandboxForkResponse,
+  SandboxListResponse,
+  SandboxRecord,
+  SandboxSnapshotRequest,
+  SandboxSnapshotResponse,
+  ServiceAccountCredentialListResponse,
+  ServiceAccountCredentialRevokeResponse,
+  ServiceAccountDeleteResponse,
+  ServiceAccountListResponse,
   ServiceAccountRecord,
+  SubmitTrainingJobRequest,
+  TemplateDryRunRequest,
+  TemplateDryRunResponse,
+  TemplateGetQuery,
+  TemplateListResponse,
+  TemplateRecord,
+  TraceListQuery,
+  TraceListResponse,
+  TraceRecord,
+  TrainingCheckpointsResponse,
+  TrainingDatasetListResponse,
+  TrainingDatasetRecord,
+  TrainingEventsResponse,
+  TrainingJobListResponse,
+  TrainingJobRecord,
+  TrainingPlanListResponse,
+  TrainingPlanRecord,
   UpdateDeploymentRequest,
+  UpdateServiceAccountRequest,
+  UploadFileRequest,
+  UsageAlertsResponse,
+  UsageAuthorizationCheckRequest,
+  UsageAuthorizationCheckResponse,
+  UsageQueryParams,
+  UsageQuotaResponse,
+  UsageSummaryResponse,
+  VolumeDeleteResponse,
+  VolumeListQuery,
+  VolumeListResponse,
+  VolumeRecord,
+  WebhookRegisterResponse,
+  WebhookStatusResponse,
+  WebhookTestResponse,
 } from "./types.js";
 
 export const DEFAULT_API_BASE_URL = "https://api.fwdi.ai";
 export const DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai";
+
+const DEFAULT_BATCH_TERMINAL_STATES = ["succeeded", "completed", "failed", "cancelled", "canceled", "expired"];
+const DEFAULT_AGENT_TERMINAL_STATES = [
+  "succeeded",
+  "completed",
+  "failed",
+  "cancelled",
+  "canceled",
+  "expired",
+  "error",
+  "terminated",
+  "interrupted",
+  "awaiting_approval",
+];
+
+function encodeTemplatePath(templateId: string): string {
+  const cleaned = templateId.trim().replace(/^\/+/, "");
+  if (!cleaned) {
+    throw new Error("templateId must be a non-empty string.");
+  }
+  return cleaned
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function diffPolicyDocuments(
+  policy: PolicyDomain,
+  current: PolicyDocument,
+  proposed: PolicyDocument,
+): PolicyDiffResult {
+  const keys = Array.from(new Set([...Object.keys(current), ...Object.keys(proposed)])).sort();
+  const addedFields: string[] = [];
+  const removedFields: string[] = [];
+  const changedFields: PolicyFieldChange[] = [];
+
+  for (const key of keys) {
+    const inCurrent = Object.prototype.hasOwnProperty.call(current, key);
+    const inProposed = Object.prototype.hasOwnProperty.call(proposed, key);
+    if (!inCurrent && inProposed) {
+      addedFields.push(key);
+    } else if (inCurrent && !inProposed) {
+      removedFields.push(key);
+    } else if (JSON.stringify(canonicalizeValue(current[key])) !== JSON.stringify(canonicalizeValue(proposed[key]))) {
+      changedFields.push({ field: key, before: current[key], after: proposed[key] });
+    }
+  }
+
+  return {
+    policy,
+    hasChanges: addedFields.length > 0 || removedFields.length > 0 || changedFields.length > 0,
+    addedFields,
+    removedFields,
+    changedFields,
+    current,
+    proposed,
+  };
+}
+
+function resolvePolicyPath(domain: PolicyDomain): string {
+  if (domain === "governance") return "/v1/governance/policy";
+  if (domain === "routing") return "/v1/policies/routing";
+  throw new Error(`Unsupported policy domain '${String(domain)}'; expected 'governance' or 'routing'.`);
+}
+
+async function probeEndpointHealth(
+  transport: ForwardHttpTransport,
+  opts?: RequestOptions,
+): Promise<EndpointHealthStatus> {
+  const url = `${transport.baseUrl}/health`;
+  const startedAt = Date.now();
+  try {
+    const response = await transport.requestRaw({
+      method: "GET",
+      path: "/health",
+      ...opts,
+    });
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    let data: Record<string, unknown> | undefined;
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    try {
+      if (contentType.includes("json")) {
+        const parsed: unknown = await response.json();
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          data = parsed as Record<string, unknown>;
+        }
+      } else {
+        const text = await response.text();
+        if (text.trim()) {
+          data = { body: text.trim() };
+        }
+      }
+    } catch {
+      data = undefined;
+    }
+    return {
+      ok: true,
+      url,
+      statusCode: response.status,
+      latencyMs,
+      ...(data ? { data } : {}),
+    };
+  } catch (err) {
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    if (err instanceof ForwardApiError) {
+      return {
+        ok: false,
+        url,
+        statusCode: err.statusCode,
+        latencyMs,
+        error: err.message,
+      };
+    }
+    return {
+      ok: false,
+      url,
+      statusCode: null,
+      latencyMs,
+      error: redactSecrets(err instanceof Error ? err.message : String(err)),
+    };
+  }
+}
 
 export interface ForwardClientOptions {
   apiKey?: string;
@@ -54,6 +321,9 @@ export class ForwardClient {
   readonly gridTransport: ForwardHttpTransport;
   readonly authTransport: ForwardHttpTransport;
 
+  private readonly fetchImpl?: FetchLike;
+  private readonly sleepImpl?: SleepFn;
+
   constructor(opts: ForwardClientOptions = {}) {
     const env = typeof process !== "undefined" ? process.env : undefined;
     this.baseUrl = (opts.baseUrl ?? env?.FWDI_BASE_URL ?? DEFAULT_API_BASE_URL).replace(/\/+$/, "");
@@ -68,6 +338,8 @@ export class ForwardClient {
       (this.baseUrl.includes("test.") ? "https://auth.test.fwdi.ai" : DEFAULT_AUTH_URL)
     ).replace(/\/+$/, "");
     this.orgId = opts.orgId ?? env?.FWDI_ORG_ID;
+    this.fetchImpl = opts.fetch;
+    this.sleepImpl = opts.sleep;
 
     let provider = opts.tokenProvider;
     const clientId = opts.clientId ?? env?.FWDI_CLIENT_ID;
@@ -241,10 +513,7 @@ export class ForwardClient {
         });
         return data;
       },
-      wait: async (
-        deploymentId: string,
-        opts?: { terminalStates?: string[]; maxPolls?: number; signal?: AbortSignal },
-      ): Promise<DeploymentRecord> => {
+      wait: async (deploymentId: string, opts?: LifecycleWaitOptions): Promise<DeploymentRecord> => {
         const { resource } = await grid.waitForLifecycle<DeploymentRecord>(
           `/v1/deployments/${encodeURIComponent(deploymentId)}`,
           opts,
@@ -266,10 +535,33 @@ export class ForwardClient {
         });
         return data;
       },
+      iterate: async function* (
+        params?: { limit?: number },
+        opts?: RequestOptions,
+      ): AsyncGenerator<BatchJobRecord, void, void> {
+        for await (const { items } of grid.paginateCursor<BatchJobRecord>("/v1/batch/jobs", "jobs", {
+          limit: params?.limit ?? 50,
+          signal: opts?.signal,
+        })) {
+          for (const item of items) {
+            yield item;
+          }
+        }
+      },
       get: async (jobId: string, opts?: RequestOptions): Promise<BatchJobRecord> => {
         const { data } = await grid.requestJson<BatchJobRecord>({
           method: "GET",
           path: `/v1/batch/jobs/${encodeURIComponent(jobId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      create: async (req: CreateBatchJobRequest, opts?: RequestOptions): Promise<BatchJobRecord> => {
+        const { data } = await grid.requestJson<BatchJobRecord>({
+          method: "POST",
+          path: "/v1/batch/jobs",
+          body: req,
+          idempotent: true,
           ...opts,
         });
         return data;
@@ -282,17 +574,62 @@ export class ForwardClient {
         });
         return data;
       },
+      wait: async (jobId: string, opts?: LifecycleWaitOptions): Promise<BatchJobRecord> => {
+        const { resource } = await grid.waitForLifecycle<BatchJobRecord>(
+          `/v1/batch/jobs/${encodeURIComponent(jobId)}`,
+          {
+            terminalStates: opts?.terminalStates ?? DEFAULT_BATCH_TERMINAL_STATES,
+            maxPolls: opts?.maxPolls,
+            signal: opts?.signal,
+          },
+        );
+        return resource;
+      },
     };
   }
 
   get agents() {
     const api = this.apiTransport;
+    const grid = this.gridTransport;
     return {
+      catalog: async (opts?: RequestOptions): Promise<AgentCatalogResponse> => {
+        const { data } = await grid.requestJson<AgentCatalogResponse>({
+          method: "GET",
+          path: "/v1/agents/catalog",
+          ...opts,
+        });
+        return data;
+      },
+      estimate: async (req: AgentEstimateRequest, opts?: RequestOptions): Promise<AgentEstimateResponse> => {
+        const payload = {
+          goal: req.goal,
+          tools: req.tools ?? [],
+          tier_policy: (req.tier_policy ?? "flash_first").replace(/-/g, "_"),
+          history_length: req.history_length ?? 0,
+        };
+        const { data } = await api.requestJson<AgentEstimateResponse>({
+          method: "POST",
+          path: "/v1/agent/estimate",
+          body: payload,
+          ...opts,
+        });
+        return data;
+      },
       delegate: async (req: AgentDelegateRequest, opts?: RequestOptions): Promise<AgentRunRecord> => {
         const { data } = await api.requestJson<AgentRunRecord>({
           method: "POST",
           path: "/v1/agent/delegate",
           body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      listRuns: async (params?: { limit?: number }, opts?: RequestOptions): Promise<AgentRunListResponse> => {
+        const { data } = await grid.requestJson<AgentRunListResponse>({
+          method: "GET",
+          path: "/v1/agents/runs",
+          query: params ? { limit: params.limit } : undefined,
           ...opts,
         });
         return data;
@@ -304,6 +641,54 @@ export class ForwardClient {
           ...opts,
         });
         return data;
+      },
+      getRunByIdempotencyKey: async (idempotencyKey: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
+        const { data } = await api.requestJson<AgentRunRecord>({
+          method: "GET",
+          path: `/v1/agent/runs/by-idempotency/${encodeURIComponent(idempotencyKey)}`,
+          ...opts,
+        });
+        return data;
+      },
+      getReceipt: async (runId: string, opts?: RequestOptions): Promise<AgentReceiptRecord> => {
+        const { data } = await api.requestJson<AgentReceiptRecord>({
+          method: "GET",
+          path: `/v1/agent/runs/${encodeURIComponent(runId)}/receipt`,
+          ...opts,
+        });
+        return data;
+      },
+      resume: async (runId: string, req: AgentResumeRequest, opts?: RequestOptions): Promise<AgentRunRecord> => {
+        const body: Record<string, unknown> = { decision: req.decision };
+        if (req.note !== undefined) {
+          body.note = req.note;
+        }
+        const { data } = await api.requestJson<AgentRunRecord>({
+          method: "POST",
+          path: `/v1/agent/runs/${encodeURIComponent(runId)}/resume`,
+          body,
+          ...opts,
+        });
+        return data;
+      },
+      cancel: async (runId: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
+        const { data } = await api.requestJson<AgentRunRecord>({
+          method: "POST",
+          path: `/v1/agent/runs/${encodeURIComponent(runId)}/cancel`,
+          ...opts,
+        });
+        return data;
+      },
+      wait: async (runId: string, opts?: LifecycleWaitOptions): Promise<AgentRunRecord> => {
+        const { resource } = await api.waitForLifecycle<AgentRunRecord>(
+          `/v1/agent/runs/${encodeURIComponent(runId)}`,
+          {
+            terminalStates: opts?.terminalStates ?? DEFAULT_AGENT_TERMINAL_STATES,
+            maxPolls: opts?.maxPolls,
+            signal: opts?.signal,
+          },
+        );
+        return resource;
       },
     };
   }
@@ -317,30 +702,32 @@ export class ForwardClient {
       return encodeURIComponent(target);
     };
     return {
-      list: async (orgId?: string, opts?: RequestOptions): Promise<{ service_accounts: ServiceAccountRecord[] }> => {
-        const { data } = await auth.requestJson<{ service_accounts: ServiceAccountRecord[] }>({
+      list: async (orgId?: string, opts?: RequestOptions): Promise<ServiceAccountListResponse> => {
+        const { data } = await auth.requestJson<ServiceAccountListResponse>({
           method: "GET",
           path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts`,
           ...opts,
         });
         return data;
       },
-      create: async (
-        req: {
-          name: string;
-          owner_contact: string;
-          scopes: string[];
-          description?: string;
-          issue_initial_credential?: boolean;
-          expires_in_days?: number;
-        },
+      get: async (
+        serviceAccountId: string,
         orgId?: string,
         opts?: RequestOptions,
-      ): Promise<{ service_account: ServiceAccountRecord; client_secret?: string | null }> => {
-        const { data } = await auth.requestJson<{
-          service_account: ServiceAccountRecord;
-          client_secret?: string | null;
-        }>({
+      ): Promise<ServiceAccountRecord> => {
+        const { data } = await auth.requestJson<ServiceAccountRecord>({
+          method: "GET",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      create: async (
+        req: CreateServiceAccountRequest,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<CreateServiceAccountResponse> => {
+        const { data } = await auth.requestJson<CreateServiceAccountResponse>({
           method: "POST",
           path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts`,
           body: req,
@@ -348,15 +735,118 @@ export class ForwardClient {
         });
         return data;
       },
+      update: async (
+        serviceAccountId: string,
+        req: UpdateServiceAccountRequest,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<ServiceAccountRecord> => {
+        const { data } = await auth.requestJson<ServiceAccountRecord>({
+          method: "PATCH",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}`,
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+      disable: async (
+        serviceAccountId: string,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<ServiceAccountRecord> => {
+        const { data } = await auth.requestJson<ServiceAccountRecord>({
+          method: "POST",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}/disable`,
+          ...opts,
+        });
+        return data;
+      },
+      enable: async (
+        serviceAccountId: string,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<ServiceAccountRecord> => {
+        const { data } = await auth.requestJson<ServiceAccountRecord>({
+          method: "POST",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}/enable`,
+          ...opts,
+        });
+        return data;
+      },
+      delete: async (
+        serviceAccountId: string,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<ServiceAccountDeleteResponse> => {
+        const { data } = await auth.requestJson<ServiceAccountDeleteResponse>({
+          method: "DELETE",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      listCredentials: async (
+        serviceAccountId: string,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<ServiceAccountCredentialListResponse> => {
+        const { data } = await auth.requestJson<ServiceAccountRecord>({
+          method: "GET",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}`,
+          ...opts,
+        });
+        const credentials = Array.isArray(data.credentials) ? data.credentials : [];
+        return { credentials, total: credentials.length };
+      },
+      createCredential: async (
+        serviceAccountId: string,
+        req?: CreateServiceAccountCredentialRequest,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<CreateServiceAccountCredentialResponse> => {
+        const body: Record<string, unknown> = {
+          name: req?.name ?? "primary",
+          expires_in_days: req?.expires_in_days ?? 90,
+        };
+        if (req?.revoke_credential_id) {
+          body.revoke_credential_id = req.revoke_credential_id;
+        }
+        const { data } = await auth.requestJson<CreateServiceAccountCredentialResponse>({
+          method: "POST",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}/credentials`,
+          body,
+          ...opts,
+        });
+        return data;
+      },
+      revokeCredential: async (
+        serviceAccountId: string,
+        credentialId: string,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<ServiceAccountCredentialRevokeResponse> => {
+        const { data } = await auth.requestJson<ServiceAccountCredentialRevokeResponse>({
+          method: "DELETE",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}/credentials/${encodeURIComponent(credentialId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      listFederationRules: async (
+        serviceAccountId: string,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<FederationRuleListResponse> => {
+        const { data } = await auth.requestJson<FederationRuleListResponse>({
+          method: "GET",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}/federation-rules`,
+          ...opts,
+        });
+        return data;
+      },
       addFederationRule: async (
         serviceAccountId: string,
-        req: {
-          name: string;
-          provider: "github_actions" | "kubernetes" | "oidc";
-          issuer: string;
-          audience: string;
-          subject_match: Record<string, unknown>;
-        },
+        req: AddFederationRuleRequest,
         orgId?: string,
         opts?: RequestOptions,
       ): Promise<{ rule: FederationRuleRecord }> => {
@@ -364,6 +854,1061 @@ export class ForwardClient {
           method: "POST",
           path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}/federation-rules`,
           body: req,
+          ...opts,
+        });
+        return data;
+      },
+      deleteFederationRule: async (
+        serviceAccountId: string,
+        ruleId: string,
+        orgId?: string,
+        opts?: RequestOptions,
+      ): Promise<FederationRuleDeleteResponse> => {
+        const { data } = await auth.requestJson<FederationRuleDeleteResponse>({
+          method: "DELETE",
+          path: `/v1/organizations/${resolveOrg(orgId)}/service-accounts/${encodeURIComponent(serviceAccountId)}/federation-rules/${encodeURIComponent(ruleId)}`,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get files() {
+    const grid = this.gridTransport;
+    return {
+      list: async (params?: { purpose?: string; limit?: number }, opts?: RequestOptions): Promise<FileListResponse> => {
+        const { data } = await grid.requestJson<FileListResponse>({
+          method: "GET",
+          path: "/v1/files",
+          query: params ? { purpose: params.purpose, limit: params.limit } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      get: async (fileId: string, opts?: RequestOptions): Promise<FileRecord> => {
+        const { data } = await grid.requestJson<FileRecord>({
+          method: "GET",
+          path: `/v1/files/${encodeURIComponent(fileId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      upload: async (req: UploadFileRequest, opts?: RequestOptions): Promise<FileRecord> => {
+        const purpose = req.purpose ?? "batch";
+        const contentType = req.contentType ?? "application/jsonl";
+        if (req.mode === "json") {
+          const payload: Record<string, unknown> = {
+            filename: req.filename,
+            purpose,
+            content_type: contentType,
+          };
+          if (typeof req.content === "string") {
+            payload.content = req.content;
+          } else if (req.content instanceof Blob) {
+            const bytes = new Uint8Array(await req.content.arrayBuffer());
+            payload.content_base64 = bytesToBase64(bytes);
+          } else if (req.content instanceof ArrayBuffer) {
+            payload.content_base64 = bytesToBase64(new Uint8Array(req.content));
+          } else {
+            payload.content_base64 = bytesToBase64(req.content);
+          }
+          const { data } = await grid.requestJson<FileRecord>({
+            method: "POST",
+            path: "/v1/files",
+            body: payload,
+            ...opts,
+          });
+          return data;
+        }
+
+        const form = new FormData();
+        form.append("purpose", purpose);
+        let blob: Blob;
+        if (req.content instanceof Blob) {
+          blob = req.content;
+        } else if (typeof req.content === "string") {
+          blob = new Blob([req.content], { type: contentType });
+        } else if (req.content instanceof ArrayBuffer) {
+          blob = new Blob([req.content], { type: contentType });
+        } else {
+          blob = new Blob([new Uint8Array(req.content)], { type: contentType });
+        }
+        form.append("file", blob, req.filename);
+
+        const { data } = await grid.requestJson<FileRecord>({
+          method: "POST",
+          path: "/v1/files",
+          rawBody: form,
+          ...opts,
+        });
+        return data;
+      },
+      download: async (fileId: string, opts?: RequestOptions): Promise<Uint8Array> => {
+        const { data } = await grid.requestBytes({
+          method: "GET",
+          path: `/v1/files/${encodeURIComponent(fileId)}/content`,
+          ...opts,
+        });
+        return data;
+      },
+      delete: async (fileId: string, opts?: RequestOptions): Promise<FileDeleteResponse> => {
+        const { data } = await grid.requestJson<FileDeleteResponse>({
+          method: "DELETE",
+          path: `/v1/files/${encodeURIComponent(fileId)}`,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get usage() {
+    const grid = this.gridTransport;
+    return {
+      summary: async (params?: UsageQueryParams, opts?: RequestOptions): Promise<UsageSummaryResponse> => {
+        const { data } = await grid.requestJson<UsageSummaryResponse>({
+          method: "GET",
+          path: "/v1/usage",
+          query: params ? { from: params.from, to: params.to } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      alerts: async (opts?: RequestOptions): Promise<UsageAlertsResponse> => {
+        const { data } = await grid.requestJson<UsageAlertsResponse>({
+          method: "GET",
+          path: "/v1/usage/alerts",
+          ...opts,
+        });
+        return data;
+      },
+      quota: async (opts?: RequestOptions): Promise<UsageQuotaResponse> => {
+        const { data } = await grid.requestJson<UsageQuotaResponse>({
+          method: "GET",
+          path: "/v1/usage/quota",
+          ...opts,
+        });
+        return data;
+      },
+      check: async (
+        req?: UsageAuthorizationCheckRequest,
+        opts?: RequestOptions,
+      ): Promise<UsageAuthorizationCheckResponse> => {
+        const body: Record<string, unknown> = {
+          estimatedAcu: req?.estimatedAcu ?? 1.0,
+        };
+        if (req?.estimatedUsd !== undefined) {
+          body.estimatedUsd = req.estimatedUsd;
+        }
+        if (req?.estimatedCredits !== undefined) {
+          body.estimatedCredits = req.estimatedCredits;
+        }
+        const { data } = await grid.requestJson<UsageAuthorizationCheckResponse>({
+          method: "POST",
+          path: "/v1/usage/authorization-check",
+          body,
+          ...opts,
+        });
+        return data;
+      },
+      exportCsv: async (params?: UsageQueryParams, opts?: RequestOptions): Promise<string> => {
+        const { data } = await grid.requestText({
+          method: "GET",
+          path: "/v1/usage/export",
+          query: {
+            format: "csv",
+            from: params?.from,
+            to: params?.to,
+          },
+          ...opts,
+          headers: { Accept: "text/csv", ...(opts?.headers ?? {}) },
+        });
+        return data;
+      },
+    };
+  }
+
+  get keys() {
+    const grid = this.gridTransport;
+    const baseUrl = this.baseUrl;
+    const orgId = this.orgId;
+    const fetchImpl = this.fetchImpl;
+    const sleepImpl = this.sleepImpl;
+
+    const createKey = async (req: CreateApiKeyRequest, opts?: RequestOptions): Promise<ApiKeyCreateResponse> => {
+      const body: Record<string, unknown> = { name: req.name };
+      if (req.purpose !== undefined) {
+        body.purpose = req.purpose;
+      }
+      const { data } = await grid.requestJson<ApiKeyCreateResponse>({
+        method: "POST",
+        path: "/v1/keys",
+        body,
+        idempotent: true,
+        ...opts,
+      });
+      return data;
+    };
+
+    const revokeKey = async (keyId: string, opts?: RequestOptions): Promise<ApiKeyRevokeResponse> => {
+      const { data } = await grid.requestJson<ApiKeyRevokeResponse>({
+        method: "DELETE",
+        path: `/v1/keys/${encodeURIComponent(keyId)}`,
+        ...opts,
+      });
+      return data;
+    };
+
+    return {
+      list: async (params?: { limit?: number; after?: string }, opts?: RequestOptions): Promise<ApiKeyListResponse> => {
+        const { data } = await grid.requestJson<ApiKeyListResponse>({
+          method: "GET",
+          path: "/v1/keys",
+          query: params,
+          ...opts,
+        });
+        return data;
+      },
+      create: createKey,
+      rotate: async (
+        oldKeyId: string,
+        req: RotateApiKeyRequest,
+        opts?: RequestOptions,
+      ): Promise<ApiKeyRotateResponse> => {
+        const created = await createKey({ name: req.name, purpose: req.purpose }, opts);
+        const nestedKey =
+          created.key && typeof created.key === "object" ? (created.key as Record<string, unknown>) : undefined;
+        const newKeyId = String(created.id ?? created.keyId ?? nestedKey?.id ?? nestedKey?.keyId ?? "").trim();
+        const rawKeyStr = typeof created.key === "string" ? created.key : "";
+        const newSecret = String(
+          created.secret ?? created.apiKey ?? rawKeyStr ?? nestedKey?.secret ?? created.token ?? "",
+        ).trim();
+
+        if (!newKeyId) {
+          throw new Error("KEY_ROTATION_INCOMPLETE: create key response omitted key ID; old key was not revoked.");
+        }
+        if (!newSecret) {
+          throw new Error(
+            `KEY_ROTATION_SECRET_MISSING: created key '${newKeyId}' returned no one-time secret; old key was not revoked.`,
+          );
+        }
+
+        let verification: Record<string, unknown> | undefined;
+        if (!req.skipVerify) {
+          const probeTransport = new ForwardHttpTransport({
+            baseUrl,
+            audience: baseUrl,
+            tokenProvider: new StaticBearerTokenProvider(newSecret),
+            orgId,
+            maxAttempts: 1,
+            fetch: fetchImpl,
+            sleep: sleepImpl,
+          });
+          try {
+            const { data } = await probeTransport.requestJson<Record<string, unknown>>({
+              method: "GET",
+              path: "/health",
+              signal: opts?.signal,
+            });
+            verification = data;
+          } catch (err) {
+            return {
+              status: "verification_failed_old_key_retained",
+              oldKeyId,
+              oldKeyRevoked: false,
+              newKeyId,
+              newKeyMasked: maskSecret(newSecret),
+              verificationError: redactSecrets(err instanceof Error ? err.message : String(err)),
+            };
+          }
+        }
+
+        const revokeReceipt = await revokeKey(oldKeyId, {
+          signal: opts?.signal,
+          headers: opts?.headers,
+        });
+        return {
+          status: "rotated",
+          oldKeyId,
+          oldKeyRevoked: true,
+          newKeyId,
+          newKeyMasked: maskSecret(newSecret),
+          secret: newSecret,
+          key: created,
+          revokeReceipt,
+          ...(verification ? { verification } : {}),
+        };
+      },
+      revoke: revokeKey,
+    };
+  }
+
+  get clusters() {
+    const grid = this.gridTransport;
+    return {
+      list: async (opts?: RequestOptions): Promise<ClusterListResponse> => {
+        const { data } = await grid.requestJson<ClusterListResponse>({
+          method: "GET",
+          path: "/v1/clusters",
+          ...opts,
+        });
+        return data;
+      },
+      get: async (clusterId: string, opts?: RequestOptions): Promise<ClusterRecord> => {
+        const { data } = await grid.requestJson<ClusterRecord>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      kubeconfig: async (
+        clusterId: string,
+        params?: ClusterKubeconfigQuery,
+        opts?: RequestOptions,
+      ): Promise<ClusterKubeconfigResponse> => {
+        const rawMode = params?.authMode;
+        const authMode = rawMode === "bearer" ? "token" : rawMode;
+        const { data } = await grid.requestJson<ClusterKubeconfigResponse>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/kubeconfig`,
+          query: authMode ? { authMode } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      addons: async (clusterId: string, opts?: RequestOptions): Promise<ClusterAddonsResponse> => {
+        const { data } = await grid.requestJson<ClusterAddonsResponse>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/addons`,
+          ...opts,
+        });
+        return data;
+      },
+      health: async (clusterId: string, opts?: RequestOptions): Promise<ClusterHealthResponse> => {
+        const encoded = encodeURIComponent(clusterId);
+        const [obsResp, provResp] = await Promise.all([
+          grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encoded}/observability`,
+            ...opts,
+          }),
+          grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encoded}/provisioning-status`,
+            ...opts,
+          }),
+        ]);
+        return {
+          clusterId,
+          observability: obsResp.data,
+          provisioningStatus: provResp.data,
+        };
+      },
+      events: async (clusterId: string, opts?: RequestOptions): Promise<ClusterEventsResponse> => {
+        const { data } = await grid.requestJson<ClusterEventsResponse>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/logs`,
+          ...opts,
+        });
+        return data;
+      },
+      sla: async (
+        clusterId: string,
+        params?: ClusterSlaQuery,
+        opts?: RequestOptions,
+      ): Promise<ClusterSlaResponse> => {
+        const encoded = encodeURIComponent(clusterId);
+        const query = params?.environment ? { environment: params.environment } : undefined;
+        const [snapResp, reconResp] = await Promise.all([
+          grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encoded}/contract-delivery/snapshot`,
+            query,
+            ...opts,
+          }),
+          grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encoded}/contract-delivery/reconciliation`,
+            query,
+            ...opts,
+          }),
+        ]);
+        return {
+          clusterId,
+          snapshot: snapResp.data,
+          reconciliation: reconResp.data,
+        };
+      },
+      auditLogs: async (
+        clusterId: string,
+        params?: ClusterAuditLogsQuery,
+        opts?: RequestOptions,
+      ): Promise<ClusterAuditLogsResponse> => {
+        const { data } = await grid.requestJson<ClusterAuditLogsResponse>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/audit-logs/events`,
+          query: {
+            format: "json",
+            limit: params?.limit ?? 50,
+            verb: params?.verb,
+            namespace: params?.namespace,
+            resource: params?.resource,
+            user: params?.user,
+            minStatusCode: params?.minStatusCode,
+            since: params?.since,
+            until: params?.until,
+          },
+          ...opts,
+        });
+        return data;
+      },
+      maintenance: async (
+        clusterId: string,
+        params?: ClusterMaintenanceQuery,
+        opts?: RequestOptions,
+      ): Promise<ClusterMaintenanceResponse> => {
+        const { data } = await grid.requestJson<ClusterMaintenanceResponse>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/upgrade-paths`,
+          query: {
+            allowMultiHop: params?.allowMultiHop ?? true,
+            targetKubernetesTrack: params?.targetKubernetesTrack,
+            targetKubernetesVersion: params?.targetKubernetesVersion,
+            targetVClusterVersion: params?.targetVClusterVersion,
+            disruptionMode: params?.disruptionMode,
+          },
+          ...opts,
+        });
+        return data;
+      },
+      hardwareFaults: async (
+        clusterId: string,
+        params?: ClusterHardwareFaultsQuery,
+        opts?: RequestOptions,
+      ): Promise<ClusterHardwareFaultsResponse> => {
+        const { data } = await grid.requestJson<ClusterHardwareFaultsResponse>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/hardware-faults`,
+          query: {
+            status: params?.status,
+            limit: params?.limit ?? 50,
+          },
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get sandboxes() {
+    const grid = this.gridTransport;
+    return {
+      list: async (opts?: RequestOptions): Promise<SandboxListResponse> => {
+        const { data } = await grid.requestJson<SandboxListResponse>({
+          method: "GET",
+          path: "/v1/sandboxes",
+          ...opts,
+        });
+        return data;
+      },
+      create: async (req: CreateSandboxRequest, opts?: RequestOptions): Promise<SandboxRecord> => {
+        const { data } = await grid.requestJson<SandboxRecord>({
+          method: "POST",
+          path: "/v1/sandboxes",
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      get: async (sandboxId: string, opts?: RequestOptions): Promise<SandboxRecord> => {
+        const { data } = await grid.requestJson<SandboxRecord>({
+          method: "GET",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      exec: async (
+        sandboxId: string,
+        req: SandboxExecRequest,
+        opts?: RequestOptions,
+      ): Promise<SandboxExecResponse> => {
+        const { data } = await grid.requestJson<SandboxExecResponse>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/exec`,
+          body: {
+            command: req.command,
+            workdir: req.workdir ?? "/workspace",
+          },
+          ...opts,
+        });
+        return data;
+      },
+      snapshot: async (
+        sandboxId: string,
+        req?: SandboxSnapshotRequest,
+        opts?: RequestOptions,
+      ): Promise<SandboxSnapshotResponse> => {
+        const { data } = await grid.requestJson<SandboxSnapshotResponse>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/snapshot`,
+          body: req?.name ? { name: req.name } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      fork: async (
+        sandboxId: string,
+        req?: SandboxForkRequest,
+        opts?: RequestOptions,
+      ): Promise<SandboxForkResponse> => {
+        const body: Record<string, unknown> = {
+          count: req?.count ?? 1,
+          withMemory: req?.withMemory ?? true,
+        };
+        const resolvedName = req?.name ?? req?.prefix;
+        if (resolvedName) {
+          body.name = resolvedName;
+        }
+        if (req?.prefix) {
+          body.prefix = req.prefix;
+        }
+        const { data } = await grid.requestJson<SandboxForkResponse>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/fork`,
+          body,
+          ...opts,
+        });
+        return data;
+      },
+      delete: async (sandboxId: string, opts?: RequestOptions): Promise<SandboxDeleteResponse> => {
+        const { data } = await grid.requestJson<SandboxDeleteResponse>({
+          method: "DELETE",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}`,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get training() {
+    const grid = this.gridTransport;
+    return {
+      list: async (opts?: RequestOptions): Promise<TrainingJobListResponse> => {
+        const { data } = await grid.requestJson<TrainingJobListResponse>({
+          method: "GET",
+          path: "/v1/training/jobs",
+          ...opts,
+        });
+        return data;
+      },
+      get: async (jobId: string, opts?: RequestOptions): Promise<TrainingJobRecord> => {
+        const { data } = await grid.requestJson<TrainingJobRecord>({
+          method: "GET",
+          path: `/v1/training/jobs/${encodeURIComponent(jobId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      submit: async (req: SubmitTrainingJobRequest, opts?: RequestOptions): Promise<TrainingJobRecord> => {
+        const { data } = await grid.requestJson<TrainingJobRecord>({
+          method: "POST",
+          path: "/v1/training/jobs",
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      pause: async (
+        jobId: string,
+        req?: PauseTrainingJobRequest,
+        opts?: RequestOptions,
+      ): Promise<TrainingJobRecord> => {
+        const { data } = await grid.requestJson<TrainingJobRecord>({
+          method: "POST",
+          path: `/v1/training/jobs/${encodeURIComponent(jobId)}:pause`,
+          body: { reason: req?.reason ?? null },
+          ...opts,
+        });
+        return data;
+      },
+      resume: async (jobId: string, opts?: RequestOptions): Promise<TrainingJobRecord> => {
+        const { data } = await grid.requestJson<TrainingJobRecord>({
+          method: "POST",
+          path: `/v1/training/jobs/${encodeURIComponent(jobId)}:resume`,
+          ...opts,
+        });
+        return data;
+      },
+      cancel: async (jobId: string, opts?: RequestOptions): Promise<TrainingJobRecord> => {
+        const { data } = await grid.requestJson<TrainingJobRecord>({
+          method: "POST",
+          path: `/v1/training/jobs/${encodeURIComponent(jobId)}:cancel`,
+          ...opts,
+        });
+        return data;
+      },
+      events: async (jobId: string, opts?: RequestOptions): Promise<TrainingEventsResponse> => {
+        const { data } = await grid.requestJson<TrainingEventsResponse>({
+          method: "GET",
+          path: `/v1/training/jobs/${encodeURIComponent(jobId)}/events`,
+          ...opts,
+        });
+        return data;
+      },
+      checkpoints: async (jobId: string, opts?: RequestOptions): Promise<TrainingCheckpointsResponse> => {
+        const { data } = await grid.requestJson<TrainingCheckpointsResponse>({
+          method: "GET",
+          path: `/v1/training/jobs/${encodeURIComponent(jobId)}/checkpoints`,
+          ...opts,
+        });
+        return data;
+      },
+      datasets: {
+        list: async (opts?: RequestOptions): Promise<TrainingDatasetListResponse> => {
+          const { data } = await grid.requestJson<TrainingDatasetListResponse>({
+            method: "GET",
+            path: "/v1/training/datasets",
+            ...opts,
+          });
+          return data;
+        },
+        get: async (datasetId: string, opts?: RequestOptions): Promise<TrainingDatasetRecord> => {
+          const { data } = await grid.requestJson<TrainingDatasetRecord>({
+            method: "GET",
+            path: `/v1/training/datasets/${encodeURIComponent(datasetId)}`,
+            ...opts,
+          });
+          return data;
+        },
+      },
+      plans: {
+        list: async (opts?: RequestOptions): Promise<TrainingPlanListResponse> => {
+          const { data } = await grid.requestJson<TrainingPlanListResponse>({
+            method: "GET",
+            path: "/v1/training/plans",
+            ...opts,
+          });
+          return data;
+        },
+        get: async (planId: string, opts?: RequestOptions): Promise<TrainingPlanRecord> => {
+          const { data } = await grid.requestJson<TrainingPlanRecord>({
+            method: "GET",
+            path: `/v1/training/plans/${encodeURIComponent(planId)}`,
+            ...opts,
+          });
+          return data;
+        },
+        approve: async (
+          planId: string,
+          req?: ApproveTrainingPlanRequest,
+          opts?: RequestOptions,
+        ): Promise<TrainingPlanRecord> => {
+          const body = req?.notes !== undefined ? { notes: req.notes } : {};
+          const { data } = await grid.requestJson<TrainingPlanRecord>({
+            method: "POST",
+            path: `/v1/training/plans/${encodeURIComponent(planId)}:approve`,
+            body,
+            ...opts,
+          });
+          return data;
+        },
+        submit: async (planId: string, opts?: RequestOptions): Promise<TrainingPlanRecord> => {
+          const { data } = await grid.requestJson<TrainingPlanRecord>({
+            method: "POST",
+            path: `/v1/training/plans/${encodeURIComponent(planId)}:submit`,
+            ...opts,
+          });
+          return data;
+        },
+      },
+    };
+  }
+
+  get evals() {
+    const grid = this.gridTransport;
+    return {
+      list: async (opts?: RequestOptions): Promise<HostedEvalListResponse> => {
+        const { data } = await grid.requestJson<HostedEvalListResponse>({
+          method: "GET",
+          path: "/v1/evaluations/hosted",
+          ...opts,
+        });
+        return data;
+      },
+      run: async (req: HostedEvalRunRequest, opts?: RequestOptions): Promise<HostedEvalRunRecord> => {
+        const { data } = await grid.requestJson<HostedEvalRunRecord>({
+          method: "POST",
+          path: "/v1/evaluations/hosted",
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      score: async (req: NonGenerativeEvalRequest, opts?: RequestOptions): Promise<NonGenerativeEvalResponse> => {
+        const { data } = await grid.requestJson<NonGenerativeEvalResponse>({
+          method: "POST",
+          path: "/v1/evaluations",
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+      leaderboard: async (
+        params?: EvalLeaderboardQuery,
+        opts?: RequestOptions,
+      ): Promise<EvalLeaderboardResponse> => {
+        const { data } = await grid.requestJson<EvalLeaderboardResponse>({
+          method: "GET",
+          path: "/v1/evaluations/leaderboard",
+          query: params?.environmentSlug ? { environmentSlug: params.environmentSlug } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get traces() {
+    const grid = this.gridTransport;
+    return {
+      list: async (params?: TraceListQuery, opts?: RequestOptions): Promise<TraceListResponse> => {
+        const { data } = await grid.requestJson<TraceListResponse>({
+          method: "GET",
+          path: "/v1/traces",
+          query: params
+            ? {
+                source: params.source,
+                maxReward: params.maxReward,
+                limit: params.limit,
+              }
+            : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      ingest: async (req: IngestTraceRequest, opts?: RequestOptions): Promise<TraceRecord> => {
+        const { data } = await grid.requestJson<TraceRecord>({
+          method: "POST",
+          path: "/v1/traces",
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+      promote: async (
+        traceId: string,
+        req: PromoteTraceRequest,
+        opts?: RequestOptions,
+      ): Promise<PromoteTraceResponse> => {
+        const { data } = await grid.requestJson<PromoteTraceResponse>({
+          method: "POST",
+          path: `/v1/traces/${encodeURIComponent(traceId)}/promote`,
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get volumes() {
+    const grid = this.gridTransport;
+    return {
+      list: async (params?: VolumeListQuery, opts?: RequestOptions): Promise<VolumeListResponse> => {
+        const { data } = await grid.requestJson<VolumeListResponse>({
+          method: "GET",
+          path: "/v1/volumes",
+          query: params ? { limit: params.limit, after: params.after } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      create: async (req: CreateVolumeRequest, opts?: RequestOptions): Promise<VolumeRecord> => {
+        const { data } = await grid.requestJson<VolumeRecord>({
+          method: "POST",
+          path: "/v1/volumes",
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      delete: async (volumeId: string, opts?: RequestOptions): Promise<VolumeDeleteResponse> => {
+        const { data } = await grid.requestJson<VolumeDeleteResponse>({
+          method: "DELETE",
+          path: `/v1/volumes/${encodeURIComponent(volumeId)}`,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get templates() {
+    const grid = this.gridTransport;
+    return {
+      list: async (opts?: RequestOptions): Promise<TemplateListResponse> => {
+        const { data } = await grid.requestJson<TemplateListResponse>({
+          method: "GET",
+          path: "/v1/templates",
+          ...opts,
+        });
+        return data;
+      },
+      get: async (
+        templateId: string,
+        params?: TemplateGetQuery,
+        opts?: RequestOptions,
+      ): Promise<TemplateRecord> => {
+        const { data } = await grid.requestJson<TemplateRecord>({
+          method: "GET",
+          path: `/v1/templates/${encodeTemplatePath(templateId)}`,
+          query: params?.version ? { version: params.version } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      dryRun: async (
+        templateId: string,
+        spec?: TemplateDryRunRequest,
+        opts?: RequestOptions,
+      ): Promise<TemplateDryRunResponse> => {
+        const { data } = await grid.requestJson<TemplateDryRunResponse>({
+          method: "POST",
+          path: `/v1/templates/${encodeTemplatePath(templateId)}:dry-run`,
+          body: spec ?? {},
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get apps() {
+    const grid = this.gridTransport;
+    return {
+      list: async (opts?: RequestOptions): Promise<HostedAppListResponse> => {
+        const { data } = await grid.requestJson<HostedAppListResponse>({
+          method: "GET",
+          path: "/v1/agents/apps",
+          ...opts,
+        });
+        return data;
+      },
+      get: async (slug: string, opts?: RequestOptions): Promise<HostedAppRecord> => {
+        const { data } = await grid.requestJson<HostedAppRecord>({
+          method: "GET",
+          path: `/v1/agents/apps/${encodeURIComponent(slug)}`,
+          ...opts,
+        });
+        return data;
+      },
+      approvals: async (slug: string, opts?: RequestOptions): Promise<HostedAppApprovalsResponse> => {
+        const { data } = await grid.requestJson<HostedAppApprovalsResponse>({
+          method: "GET",
+          path: `/v1/agents/apps/${encodeURIComponent(slug)}/approvals`,
+          ...opts,
+        });
+        return data;
+      },
+      decide: async (
+        slug: string,
+        approvalId: string,
+        req: HostedAppApprovalDecisionRequest,
+        opts?: RequestOptions,
+      ): Promise<HostedAppApprovalDecisionResponse> => {
+        const body: Record<string, unknown> = { decision: req.decision };
+        const notes = req.note ?? req.notes;
+        if (notes !== undefined) {
+          body.notes = notes;
+        }
+        const { data } = await grid.requestJson<HostedAppApprovalDecisionResponse>({
+          method: "POST",
+          path: `/v1/agents/apps/${encodeURIComponent(slug)}/approvals/${encodeURIComponent(approvalId)}/decide`,
+          body,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get compute() {
+    const grid = this.gridTransport;
+    return {
+      skus: async (params?: ComputeSkuQuery, opts?: RequestOptions): Promise<ComputeSkuListResponse> => {
+        const { data } = await grid.requestJson<ComputeSkuListResponse>({
+          method: "GET",
+          path: "/v1/clusters/on-demand/skus",
+          query: params?.availableOnly !== undefined ? { available_only: params.availableOnly } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      list: async (opts?: RequestOptions): Promise<ComputeAllocationListResponse> => {
+        const { data } = await grid.requestJson<ComputeAllocationListResponse>({
+          method: "GET",
+          path: "/v1/clusters/on-demand",
+          ...opts,
+        });
+        return data;
+      },
+      launch: async (req: ComputeLaunchRequest, opts?: RequestOptions): Promise<ComputeAllocationRecord> => {
+        const { data } = await grid.requestJson<ComputeAllocationRecord>({
+          method: "POST",
+          path: "/v1/clusters/on-demand/launch",
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      exec: async (
+        allocationId: string,
+        req: ComputeExecRequest,
+        opts?: RequestOptions,
+      ): Promise<ComputeExecResponse> => {
+        const { data } = await grid.requestJson<ComputeExecResponse>({
+          method: "POST",
+          path: `/v1/clusters/on-demand/${encodeURIComponent(allocationId)}/exec`,
+          body: {
+            command: req.command,
+            nodeIndex: req.nodeIndex ?? 0,
+            timeoutSeconds: req.timeoutSeconds ?? 120,
+          },
+          ...opts,
+        });
+        return data;
+      },
+      terminate: async (allocationId: string, opts?: RequestOptions): Promise<ComputeTerminateResponse> => {
+        const { data } = await grid.requestJson<ComputeTerminateResponse>({
+          method: "DELETE",
+          path: `/v1/clusters/on-demand/${encodeURIComponent(allocationId)}`,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get webhooks() {
+    const grid = this.gridTransport;
+    return {
+      status: async (opts?: RequestOptions): Promise<WebhookStatusResponse> => {
+        const { data } = await grid.requestJson<WebhookStatusResponse>({
+          method: "GET",
+          path: "/v1/webhooks/quota",
+          ...opts,
+        });
+        return data;
+      },
+      set: async (url: string, opts?: RequestOptions): Promise<WebhookRegisterResponse> => {
+        const { data } = await grid.requestJson<WebhookRegisterResponse>({
+          method: "POST",
+          path: "/v1/webhooks/quota",
+          body: { url },
+          ...opts,
+        });
+        return data;
+      },
+      test: async (opts?: RequestOptions): Promise<WebhookTestResponse> => {
+        const { data } = await grid.requestJson<WebhookTestResponse>({
+          method: "POST",
+          path: "/v1/webhooks/quota/test",
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get audit() {
+    const grid = this.gridTransport;
+    return {
+      export: async (params?: AuditExportQuery, opts?: RequestOptions): Promise<string> => {
+        const format = params?.format ?? "csv";
+        if (format !== "csv" && format !== "jsonl") {
+          throw new Error(`Unsupported audit export format '${String(format)}'; expected 'csv' or 'jsonl'.`);
+        }
+        const accept = format === "jsonl" ? "application/x-ndjson" : "text/csv";
+        const { data } = await grid.requestText({
+          method: "GET",
+          path: "/v1/audit/export",
+          query: { format },
+          ...opts,
+          headers: { Accept: accept, ...(opts?.headers ?? {}) },
+        });
+        return data;
+      },
+    };
+  }
+
+  get policy() {
+    const grid = this.gridTransport;
+    const getPolicy = async (domain: PolicyDomain = "governance", opts?: RequestOptions): Promise<PolicyDocument> => {
+      const { data } = await grid.requestJson<PolicyDocument>({
+        method: "GET",
+        path: resolvePolicyPath(domain),
+        ...opts,
+      });
+      return data;
+    };
+
+    return {
+      get: getPolicy,
+      diff: async (
+        proposed: PolicyDocument,
+        domain: PolicyDomain = "governance",
+        opts?: RequestOptions,
+      ): Promise<PolicyDiffResult> => {
+        const current = await getPolicy(domain, opts);
+        return diffPolicyDocuments(domain, current, proposed);
+      },
+      set: async (
+        policy: PolicyDocument,
+        domain: PolicyDomain = "governance",
+        opts?: RequestOptions,
+      ): Promise<PolicyDocument> => {
+        const { data } = await grid.requestJson<PolicyDocument>({
+          method: "PUT",
+          path: resolvePolicyPath(domain),
+          body: policy,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get health() {
+    const api = this.apiTransport;
+    const grid = this.gridTransport;
+    const auth = this.authTransport;
+    return {
+      check: async (opts?: RequestOptions): Promise<HealthCheckResult> => {
+        const [apiHealth, gridHealth, authHealth] = await Promise.all([
+          probeEndpointHealth(api, opts),
+          probeEndpointHealth(grid, opts),
+          probeEndpointHealth(auth, opts),
+        ]);
+        return {
+          ok: apiHealth.ok && gridHealth.ok && authHealth.ok,
+          api: apiHealth,
+          grid: gridHealth,
+          auth: authHealth,
+        };
+      },
+      publicStatus: async (opts?: RequestOptions): Promise<PublicStatusResponse> => {
+        const { data } = await grid.requestJson<PublicStatusResponse>({
+          method: "GET",
+          path: "/v1/status/public",
           ...opts,
         });
         return data;

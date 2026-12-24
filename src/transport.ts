@@ -19,6 +19,7 @@ export interface HttpRequestParams extends RequestOptions {
   path: string;
   query?: Record<string, string | number | boolean | string[] | undefined>;
   body?: unknown;
+  rawBody?: BodyInit;
   idempotent?: boolean;
 }
 
@@ -92,10 +93,15 @@ export class ForwardHttpTransport {
       headers["Idempotency-Key"] = params.idempotencyKey;
     }
 
-    let serializedBody: string | undefined;
-    if (params.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      serializedBody = JSON.stringify(params.body);
+    let requestBody: BodyInit | undefined;
+    if (params.rawBody !== undefined) {
+      requestBody = params.rawBody;
+    } else if (params.body !== undefined) {
+      const hasContentType = Object.keys(headers).some((k) => k.toLowerCase() === "content-type");
+      if (!hasContentType) {
+        headers["Content-Type"] = "application/json";
+      }
+      requestBody = JSON.stringify(params.body);
     }
 
     let refreshedToken = false;
@@ -113,7 +119,7 @@ export class ForwardHttpTransport {
       const resp = await this.fetchImpl(url, {
         method,
         headers,
-        body: serializedBody,
+        body: requestBody,
         signal: params.signal,
       });
 
@@ -143,8 +149,29 @@ export class ForwardHttpTransport {
 
   async requestJson<T>(params: HttpRequestParams): Promise<{ data: T; response: Response }> {
     const response = await this.requestRaw(params);
+    if (response.status === 204) {
+      return { data: {} as T, response };
+    }
     const data = (await response.json()) as T;
     return { data, response };
+  }
+
+  async requestText(params: HttpRequestParams): Promise<{ data: string; response: Response }> {
+    const response = await this.requestRaw({
+      ...params,
+      headers: { Accept: "text/plain", ...(params.headers ?? {}) },
+    });
+    const data = await response.text();
+    return { data, response };
+  }
+
+  async requestBytes(params: HttpRequestParams): Promise<{ data: Uint8Array; response: Response }> {
+    const response = await this.requestRaw({
+      ...params,
+      headers: { Accept: "*/*", ...(params.headers ?? {}) },
+    });
+    const buffer = await response.arrayBuffer();
+    return { data: new Uint8Array(buffer), response };
   }
 
   async *paginateCursor<T>(

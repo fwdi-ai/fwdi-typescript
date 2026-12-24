@@ -1,13 +1,13 @@
 # `@fwdi/sdk` — Forward Intelligence TypeScript SDK
 
-Official zero-runtime-dependency TypeScript SDK for **Forward Intelligence** (`https://api.fwdi.ai` & `https://bff.fwdi.ai`). Runs natively on Node 20+, Bun, Deno, Cloudflare Workers, and browsers.
+Official zero-runtime-dependency TypeScript SDK for **Forward Intelligence** (`https://api.fwdi.ai`, `https://bff.fwdi.ai`, and `https://auth.fwdi.ai`). Runs natively on Node 20+, Bun, Deno, Cloudflare Workers, and browsers.
 
-Version **0.1.0** targets the **v1** API and conformance contract `1.0.0-alpha.1`. During 0.x, minor releases may change method signatures, result types and preview operations. Pin the version in automated workflows.
+Version **0.2.0** targets the **v1** API and conformance contract `1.0.0-alpha.1`. During 0.x, minor releases may change method signatures, result types and preview operations. Pin the version in automated workflows.
 
 ## Install
 
 ```bash
-npm install --save-exact @fwdi/sdk@0.1.0
+npm install --save-exact @fwdi/sdk@0.2.0
 ```
 
 ## Quick Start (Scoped Service Account)
@@ -41,9 +41,58 @@ const models = await client.inference.models.list();
 console.log(models.data.length);
 ```
 
+## Platform Operations & New Namespaces
+
+`ForwardClient` provides audience-separated access across inference (`api.fwdi.ai`), control plane (`bff.fwdi.ai`), and identity (`auth.fwdi.ai`):
+
+```ts
+import { ForwardClient } from "@fwdi/sdk";
+
+const client = new ForwardClient({
+  clientId: process.env.FWDI_CLIENT_ID,
+  oidcProvider: "github_actions",
+});
+const [health, usage, clusters, sandboxes, trainingJobs, evals] = await Promise.all([
+  client.health.check(),
+  client.usage.summary(),
+  client.clusters.list(),
+  client.sandboxes.list(),
+  client.training.list(),
+  client.evals.list(),
+]);
+console.log(health.ok, usage.totalAcu ?? 0, clusters.clusters.length, sandboxes.sandboxes.length,
+  (trainingJobs.jobs ?? []).length, (evals.runs ?? []).length);
+```
+
+### Namespaces
+
+| Namespace | Host | Key Operations |
+| --- | --- | --- |
+| `inference` | `api.fwdi.ai` | `models.list`, `chat.completions.create`, `chat.completions.stream` |
+| `agents` | `api.fwdi.ai` / `bff.fwdi.ai` | `catalog`, `estimate`, `delegate`, `listRuns`, `getRun`, `getRunByIdempotencyKey`, `getReceipt`, `resume`, `cancel`, `wait` |
+| `deployments` | `bff.fwdi.ai` | `list`, `iterate`, `get`, `create`, `update`, `delete`, `reconcile`, `wait` |
+| `batches` | `bff.fwdi.ai` | `list`, `iterate`, `get`, `create`, `cancel`, `wait` |
+| `files` | `bff.fwdi.ai` | `list`, `get`, `upload`, `download`, `delete` |
+| `usage` | `bff.fwdi.ai` | `summary`, `alerts`, `quota`, `check`, `exportCsv` |
+| `keys` | `bff.fwdi.ai` | `list`, `create`, `rotate`, `revoke` |
+| `clusters` | `bff.fwdi.ai` | `list`, `get`, `kubeconfig`, `addons`, `health`, `events`, `sla`, `auditLogs`, `maintenance`, `hardwareFaults` |
+| `sandboxes` | `bff.fwdi.ai` | `list`, `create`, `get`, `exec`, `snapshot`, `fork`, `delete` |
+| `training` | `bff.fwdi.ai` | `list`, `get`, `submit`, `pause`, `resume`, `cancel`, `events`, `checkpoints`, `datasets.{list,get}`, `plans.{list,get,approve,submit}` |
+| `evals` | `bff.fwdi.ai` | `list`, `run`, `score`, `leaderboard` |
+| `traces` | `bff.fwdi.ai` | `list`, `ingest`, `promote` |
+| `volumes` | `bff.fwdi.ai` | `list`, `create`, `delete` |
+| `templates` | `bff.fwdi.ai` | `list`, `get`, `dryRun` |
+| `apps` | `bff.fwdi.ai` | `list`, `get`, `approvals`, `decide` |
+| `compute` | `bff.fwdi.ai` | `skus`, `list`, `launch`, `exec`, `terminate` |
+| `webhooks` | `bff.fwdi.ai` | `status`, `set`, `test` |
+| `audit` | `bff.fwdi.ai` | `export` |
+| `policy` | `bff.fwdi.ai` | `get`, `diff`, `set` |
+| `serviceAccounts` | `auth.fwdi.ai` | `list`, `get`, `create`, `update`, `disable`, `enable`, `delete`, `listCredentials`, `createCredential`, `revokeCredential`, `listFederationRules`, `addFederationRule`, `deleteFederationRule` |
+| `health` | all hosts | `check`, `publicStatus` |
+
 ## Errors and limits
 
-Use `client.deployments.iterate()` to read all pages. Handle `ForwardApiError` using `statusCode`, `code` and `requestId`. Check credentials after a 401 and the required scope after a 403. For a 429, respect `retryAfterSeconds` before scheduling more work. Avoid logging request bodies and credentials.
+Use `client.deployments.iterate()` and `client.batches.iterate()` to read all pages. Handle `ForwardApiError` using `statusCode`, `code` and `requestId`. Check credentials after a 401 and the required scope after a 403. For a 429, respect `retryAfterSeconds` before scheduling more work. Avoid logging request bodies and credentials.
 
 ## Features
 

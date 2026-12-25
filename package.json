@@ -1,6 +1,6 @@
 {
   "name": "@fwdi/sdk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Official TypeScript SDK for Forward Intelligence (api.fwdi.ai, bff.fwdi.ai & auth.fwdi.ai)",
   "license": "Apache-2.0",
   "type": "module",

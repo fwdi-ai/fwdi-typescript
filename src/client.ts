@@ -22,15 +22,20 @@ import type {
   ApiKeyRevokeResponse,
   ApiKeyRotateResponse,
   ApproveTrainingPlanRequest,
+  AssignClusterApprovalMemberBody,
   AuditExportQuery,
   BatchJobListResponse,
   BatchJobRecord,
   ChatCompletionChunk,
   ChatCompletionRequest,
   ChatCompletionResponse,
+  ClusterActionAuthorityResponse,
+  ClusterActionRequest,
+  ClusterActionRequestStatus,
   ClusterAddonsResponse,
   ClusterAuditLogsQuery,
   ClusterAuditLogsResponse,
+  ClusterConnectionInfo,
   ClusterEventsResponse,
   ClusterHardwareFaultsQuery,
   ClusterHardwareFaultsResponse,
@@ -38,6 +43,12 @@ import type {
   ClusterKubeconfigQuery,
   ClusterKubeconfigResponse,
   ClusterListResponse,
+  ClusterMaintenanceWindow,
+  CreateClusterActionRequestBody,
+  CreateClusterMaintenanceWindowBody,
+  DecideClusterActionRequestBody,
+  GrantClusterCompanyApprovalBody,
+  SharedClustersResponse,
   ClusterMaintenanceQuery,
   ClusterMaintenanceResponse,
   ClusterRecord,
@@ -308,6 +319,8 @@ export interface ForwardClientOptions {
   authUrl?: string;
   orgId?: string;
   scopes?: string[];
+  actForOrg?: string;
+  actionRequestId?: string;
   maxAttempts?: number;
   fetch?: FetchLike;
   sleep?: SleepFn;
@@ -378,6 +391,8 @@ export class ForwardClient {
       audience: this.gridBaseUrl,
       tokenProvider: provider,
       orgId: this.orgId,
+      actForOrg: opts.actForOrg,
+      actionRequestId: opts.actionRequestId,
       maxAttempts: opts.maxAttempts,
       fetch: opts.fetch,
       sleep: opts.sleep,
@@ -391,6 +406,10 @@ export class ForwardClient {
       fetch: opts.fetch,
       sleep: opts.sleep,
     });
+  }
+
+  setActingFor(ownerOrgId?: string, actionRequestId?: string): void {
+    this.gridTransport.setActingFor(ownerOrgId, actionRequestId);
   }
 
   get inference() {
@@ -1371,6 +1390,203 @@ export class ForwardClient {
             status: params?.status,
             limit: params?.limit ?? 50,
           },
+          ...opts,
+        });
+        return data;
+      },
+      shared: async (
+        params?: { assignedToMe?: boolean },
+        opts?: RequestOptions,
+      ): Promise<SharedClustersResponse> => {
+        const { data } = await grid.requestJson<SharedClustersResponse>({
+          method: "GET",
+          path: "/v1/clusters/shared",
+          query: params?.assignedToMe ? { assignedToMe: "true" } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      connectionInfo: async (
+        clusterId: string,
+        params?: { ownerOrgId?: string },
+        opts?: RequestOptions,
+      ): Promise<ClusterConnectionInfo> => {
+        const owner = params?.ownerOrgId?.trim();
+        const { data } = await grid.requestJson<ClusterConnectionInfo>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/connection-info`,
+          query: owner ? { ownerOrgId: owner } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      actionAuthority: async (opts?: RequestOptions): Promise<ClusterActionAuthorityResponse> => {
+        const { data } = await grid.requestJson<ClusterActionAuthorityResponse>({
+          method: "GET",
+          path: "/v1/clusters/action-authority",
+          ...opts,
+        });
+        return data;
+      },
+      listApprovals: async (
+        clusterId: string,
+        params?: { includeInactive?: boolean },
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals`,
+          query: params?.includeInactive ? { includeInactive: "true" } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      grantApproval: async (
+        clusterId: string,
+        req: GrantClusterCompanyApprovalBody,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      revokeApproval: async (
+        clusterId: string,
+        approvalId: string,
+        reason?: string,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "DELETE",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals/${encodeURIComponent(approvalId)}`,
+          body: reason ? { reason } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      assignApprovalMember: async (
+        clusterId: string,
+        approvalId: string,
+        req: AssignClusterApprovalMemberBody,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals/${encodeURIComponent(approvalId)}/members`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      removeApprovalMember: async (
+        clusterId: string,
+        approvalId: string,
+        memberUserId: string,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "DELETE",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals/${encodeURIComponent(approvalId)}/members/${encodeURIComponent(memberUserId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      listActionRequests: async (
+        clusterId: string,
+        params?: { status?: ClusterActionRequestStatus },
+        opts?: RequestOptions,
+      ): Promise<{ actionRequests: ClusterActionRequest[]; count: number }> => {
+        const { data } = await grid.requestJson<{ actionRequests: ClusterActionRequest[]; count: number }>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests`,
+          query: params?.status ? { status: params.status } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      getActionRequest: async (
+        clusterId: string,
+        requestId: string,
+        opts?: RequestOptions,
+      ): Promise<{ actionRequest: ClusterActionRequest }> => {
+        const { data } = await grid.requestJson<{ actionRequest: ClusterActionRequest }>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests/${encodeURIComponent(requestId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      createActionRequest: async (
+        clusterId: string,
+        req: CreateClusterActionRequestBody,
+        opts?: RequestOptions,
+      ): Promise<{ actionRequest: ClusterActionRequest }> => {
+        const { data } = await grid.requestJson<{ actionRequest: ClusterActionRequest }>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests`,
+          body: req,
+          actForOrg: opts?.actForOrg ?? req.ownerOrgId,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      decideActionRequest: async (
+        clusterId: string,
+        requestId: string,
+        req: DecideClusterActionRequestBody,
+        opts?: RequestOptions,
+      ): Promise<{ actionRequest: ClusterActionRequest }> => {
+        const { data } = await grid.requestJson<{ actionRequest: ClusterActionRequest }>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests/${encodeURIComponent(requestId)}/decide`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      listMaintenanceWindows: async (
+        clusterId: string,
+        params?: { includeInactive?: boolean },
+        opts?: RequestOptions,
+      ): Promise<{ maintenanceWindows: ClusterMaintenanceWindow[]; count: number }> => {
+        const { data } = await grid.requestJson<{ maintenanceWindows: ClusterMaintenanceWindow[]; count: number }>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/maintenance-windows`,
+          query: params?.includeInactive ? { includeInactive: "true" } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      createMaintenanceWindow: async (
+        clusterId: string,
+        req: CreateClusterMaintenanceWindowBody,
+        opts?: RequestOptions,
+      ): Promise<{ maintenanceWindow: ClusterMaintenanceWindow }> => {
+        const { data } = await grid.requestJson<{ maintenanceWindow: ClusterMaintenanceWindow }>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/maintenance-windows`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      revokeMaintenanceWindow: async (
+        clusterId: string,
+        windowId: string,
+        opts?: RequestOptions,
+      ): Promise<{ maintenanceWindow: ClusterMaintenanceWindow }> => {
+        const { data } = await grid.requestJson<{ maintenanceWindow: ClusterMaintenanceWindow }>({
+          method: "DELETE",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/maintenance-windows/${encodeURIComponent(windowId)}`,
           ...opts,
         });
         return data;

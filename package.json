@@ -8,7 +8,7 @@
     "type": "git",
     "url": "git+https://github.com/fwdi-ai/fwdi-typescript.git"
   },
-  "homepage": "https://www.forwardintelligence.ai/docs",
+  "homepage": "https://docs.fwdi.ai",
   "keywords": [
     "forward-intelligence",
     "fwdi",
@@ -40,7 +40,8 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify": "npm run typecheck && npm run test && npm run build"
+    "verify": "npm run typecheck && npm run test && npm run build",
+    "docs:generate": "node scripts/generate-sdk-docs.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

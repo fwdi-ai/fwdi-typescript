@@ -191,6 +191,14 @@ export interface CreateBatchJobRequest {
   [key: string]: unknown;
 }
 
+export interface CreateFileBatchRequest {
+  input_file_id: string;
+  endpoint?: string;
+  completion_window?: string;
+  metadata?: Record<string, string>;
+  [key: string]: unknown;
+}
+
 export interface BatchJobRecord {
   id: string;
   status: string;
@@ -1205,4 +1213,168 @@ export interface RequestOptions {
   idempotencyKey?: string;
   ifMatch?: string;
   headers?: Record<string, string>;
+  actForOrg?: string;
+  actionRequestId?: string;
+}
+
+export type ClusterAccessLevel = "view" | "operate" | "maintain";
+export type ClusterAccessScopeKind = "namespaces" | "cluster";
+export type ClusterPrincipalType = "user" | "service_account";
+export type DisruptiveMaintainAction =
+  | "checkpoint_drain"
+  | "reboot"
+  | "replacement"
+  | "restoration"
+  | "upgrade"
+  | "maintenance";
+export type ClusterActionRequestStatus = "PENDING" | "APPROVED" | "REFUSED" | "CONSUMED" | "EXPIRED";
+
+export interface SharedClusterSummary {
+  clusterId: string;
+  clusterName: string;
+  status: string;
+  health?: string;
+  region: string;
+  ownerOrgId: string;
+  ownerOrgName?: string;
+  approvalId: string;
+  accessLevel: ClusterAccessLevel;
+  scopeKind: ClusterAccessScopeKind;
+  allowedNamespaces: string[];
+  allowServiceAccounts?: boolean;
+  expiresAt: string;
+  assignedToCaller: boolean;
+  memberCount: number;
+  [key: string]: unknown;
+}
+
+export interface SharedClustersResponse {
+  clusters: SharedClusterSummary[];
+  count: number;
+}
+
+export interface ClusterConnectionInfo {
+  clusterId: string;
+  clusterName: string;
+  ownerOrgId: string;
+  actingOrgId: string;
+  accessRole: string;
+  authMode: string;
+  staticCredentialsIncluded: boolean;
+  issuerUrl: string;
+  audience: string;
+  endpoint: string;
+  contextName: string;
+  connectCommand: string;
+  accessLevel: string;
+  scopeKind: string;
+  allowedNamespaces: string[];
+  expiresAt: string | null;
+  kubeconfigYaml: string;
+  [key: string]: unknown;
+}
+
+export interface ClusterActionAuthorityEntry {
+  method: string;
+  path: string;
+  authority: "owner_only" | "approved_company" | "forward_only";
+  minApprovalLevel: ClusterAccessLevel | null;
+  oikosAction: string;
+  requiresOwnerAgreement: boolean;
+  serviceAccountAllowed: boolean;
+  redactOwnerPricing: boolean;
+}
+
+export interface ClusterActionAuthorityResponse {
+  schemaVersion: number;
+  actions: ClusterActionAuthorityEntry[];
+  count: number;
+}
+
+export interface ClusterActionRequest {
+  requestId: string;
+  clusterId: string;
+  ownerOrgId: string;
+  requestingOrgId: string;
+  requestingUserId: string;
+  approvalId: string;
+  action: DisruptiveMaintainAction;
+  operationId: string;
+  machineIds: string[];
+  summary: string;
+  reason: string;
+  requestedWindowStart: string;
+  requestedWindowEnd: string;
+  status: ClusterActionRequestStatus;
+  decidedByUserId: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  consumedAt: string | null;
+  consumedByOperation: string | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  [key: string]: unknown;
+}
+
+export interface CreateClusterActionRequestBody {
+  ownerOrgId?: string;
+  action: DisruptiveMaintainAction;
+  summary: string;
+  reason: string;
+  machineIds?: string[];
+  operationId?: string;
+  requestedWindowStart?: string;
+  requestedWindowEnd?: string;
+  expiresAt?: string;
+}
+
+export interface DecideClusterActionRequestBody {
+  decision: "approve" | "refuse";
+  decisionNote?: string;
+}
+
+export interface ClusterMaintenanceWindow {
+  windowId: string;
+  clusterId: string;
+  ownerOrgId: string;
+  approvedOrgId: string;
+  allowedActions: DisruptiveMaintainAction[];
+  allowedMachineIds: string[];
+  startsAt: string;
+  endsAt: string;
+  status: "ACTIVE" | "REVOKED" | "EXPIRED";
+  reason: string;
+  createdByUserId: string;
+  revokedByUserId: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  [key: string]: unknown;
+}
+
+export interface CreateClusterMaintenanceWindowBody {
+  approvedOrgId: string;
+  allowedActions: DisruptiveMaintainAction[];
+  allowedMachineIds?: string[];
+  startsAt: string;
+  endsAt: string;
+  reason?: string;
+}
+
+export interface GrantClusterCompanyApprovalBody {
+  approvedOrgId: string;
+  accessLevel: ClusterAccessLevel;
+  scopeKind: ClusterAccessScopeKind;
+  allowedNamespaces?: string[];
+  expiresAt: string;
+  shellDataAccessAcknowledged?: boolean;
+  allowServiceAccounts?: boolean;
+}
+
+export interface AssignClusterApprovalMemberBody {
+  userId?: string;
+  userEmail?: string;
+  displayName?: string;
+  principalType?: ClusterPrincipalType;
 }

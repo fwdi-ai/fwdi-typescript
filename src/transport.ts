@@ -9,6 +9,8 @@ export interface TransportConfig {
   audience: string;
   tokenProvider?: TokenProvider;
   orgId?: string;
+  actForOrg?: string;
+  actionRequestId?: string;
   maxAttempts?: number;
   fetch?: FetchLike;
   sleep?: SleepFn;
@@ -38,6 +40,8 @@ export class ForwardHttpTransport {
   readonly audience: string;
   private readonly tokenProvider?: TokenProvider;
   private readonly orgId?: string;
+  private actForOrg?: string;
+  private actionRequestId?: string;
   private readonly maxAttempts: number;
   private readonly fetchImpl: FetchLike;
   private readonly sleepFn: SleepFn;
@@ -47,9 +51,16 @@ export class ForwardHttpTransport {
     this.audience = cfg.audience.replace(/\/+$/, "");
     this.tokenProvider = cfg.tokenProvider;
     this.orgId = cfg.orgId?.trim() || undefined;
+    this.actForOrg = cfg.actForOrg?.trim() || undefined;
+    this.actionRequestId = cfg.actionRequestId?.trim() || undefined;
     this.maxAttempts = cfg.maxAttempts ?? 3;
     this.fetchImpl = cfg.fetch ?? globalThis.fetch.bind(globalThis);
     this.sleepFn = cfg.sleep ?? defaultSleep;
+  }
+
+  setActingFor(ownerOrgId?: string, actionRequestId?: string): void {
+    this.actForOrg = ownerOrgId?.trim() || undefined;
+    this.actionRequestId = actionRequestId?.trim() || undefined;
   }
 
   private buildUrl(path: string, query?: HttpRequestParams["query"]): string {
@@ -80,6 +91,14 @@ export class ForwardHttpTransport {
     };
     if (this.orgId) {
       headers["X-Organization-Id"] = this.orgId;
+    }
+    const effectiveActFor = params.actForOrg?.trim() || this.actForOrg;
+    if (effectiveActFor) {
+      headers["X-Fwdi-Act-For-Org"] = effectiveActFor;
+    }
+    const effectiveActionReq = params.actionRequestId?.trim() || this.actionRequestId;
+    if (effectiveActionReq) {
+      headers["X-Fwdi-Action-Request-Id"] = effectiveActionReq;
     }
     if (params.ifMatch) {
       headers["If-Match"] = params.ifMatch;

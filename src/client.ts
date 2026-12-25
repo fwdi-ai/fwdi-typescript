@@ -22,15 +22,20 @@ import type {
   ApiKeyRevokeResponse,
   ApiKeyRotateResponse,
   ApproveTrainingPlanRequest,
+  AssignClusterApprovalMemberBody,
   AuditExportQuery,
   BatchJobListResponse,
   BatchJobRecord,
   ChatCompletionChunk,
   ChatCompletionRequest,
   ChatCompletionResponse,
+  ClusterActionAuthorityResponse,
+  ClusterActionRequest,
+  ClusterActionRequestStatus,
   ClusterAddonsResponse,
   ClusterAuditLogsQuery,
   ClusterAuditLogsResponse,
+  ClusterConnectionInfo,
   ClusterEventsResponse,
   ClusterHardwareFaultsQuery,
   ClusterHardwareFaultsResponse,
@@ -38,6 +43,12 @@ import type {
   ClusterKubeconfigQuery,
   ClusterKubeconfigResponse,
   ClusterListResponse,
+  ClusterMaintenanceWindow,
+  CreateClusterActionRequestBody,
+  CreateClusterMaintenanceWindowBody,
+  DecideClusterActionRequestBody,
+  GrantClusterCompanyApprovalBody,
+  SharedClustersResponse,
   ClusterMaintenanceQuery,
   ClusterMaintenanceResponse,
   ClusterRecord,
@@ -54,6 +65,7 @@ import type {
   CreateApiKeyRequest,
   CreateBatchJobRequest,
   CreateDeploymentRequest,
+  CreateFileBatchRequest,
   CreateSandboxRequest,
   CreateServiceAccountCredentialRequest,
   CreateServiceAccountCredentialResponse,
@@ -300,12 +312,15 @@ export interface ForwardClientOptions {
   clientSecret?: string;
   oidcProvider?: "github_actions" | "kubernetes";
   subjectToken?: string | (() => Promise<string>);
+  subjectTokenPath?: string;
   tokenProvider?: TokenProvider;
   baseUrl?: string;
   gridBaseUrl?: string;
   authUrl?: string;
   orgId?: string;
   scopes?: string[];
+  actForOrg?: string;
+  actionRequestId?: string;
   maxAttempts?: number;
   fetch?: FetchLike;
   sleep?: SleepFn;
@@ -344,12 +359,13 @@ export class ForwardClient {
     let provider = opts.tokenProvider;
     const clientId = opts.clientId ?? env?.FWDI_CLIENT_ID;
     const clientSecret = opts.clientSecret ?? env?.FWDI_CLIENT_SECRET;
-    if (!provider && clientId && (clientSecret || opts.oidcProvider || opts.subjectToken)) {
+    if (!provider && clientId && (clientSecret || opts.oidcProvider || opts.subjectToken || opts.subjectTokenPath)) {
       provider = new ServiceAccountTokenProvider({
         clientId,
         clientSecret,
         oidcProvider: opts.oidcProvider,
         subjectToken: opts.subjectToken,
+        subjectTokenPath: opts.subjectTokenPath,
         authUrl: this.authUrl,
         scopes: opts.scopes,
         fetch: opts.fetch,
@@ -375,6 +391,8 @@ export class ForwardClient {
       audience: this.gridBaseUrl,
       tokenProvider: provider,
       orgId: this.orgId,
+      actForOrg: opts.actForOrg,
+      actionRequestId: opts.actionRequestId,
       maxAttempts: opts.maxAttempts,
       fetch: opts.fetch,
       sleep: opts.sleep,
@@ -388,6 +406,10 @@ export class ForwardClient {
       fetch: opts.fetch,
       sleep: opts.sleep,
     });
+  }
+
+  setActingFor(ownerOrgId?: string, actionRequestId?: string): void {
+    this.gridTransport.setActingFor(ownerOrgId, actionRequestId);
   }
 
   get inference() {
@@ -556,7 +578,27 @@ export class ForwardClient {
         });
         return data;
       },
-      create: async (req: CreateBatchJobRequest, opts?: RequestOptions): Promise<BatchJobRecord> => {
+      create: async (
+        req: CreateBatchJobRequest | CreateFileBatchRequest,
+        opts?: RequestOptions,
+      ): Promise<BatchJobRecord> => {
+        const isFileBacked = "input_file_id" in req && typeof req.input_file_id === "string" && !("inputUri" in req && req.inputUri);
+        if (isFileBacked) {
+          const payload = {
+            input_file_id: req.input_file_id,
+            endpoint: req.endpoint ?? "/v1/chat/completions",
+            completion_window: req.completion_window ?? "24h",
+            ...(req.metadata ? { metadata: req.metadata } : {}),
+          };
+          const { data } = await grid.requestJson<BatchJobRecord>({
+            method: "POST",
+            path: "/v1/batches",
+            body: payload,
+            idempotent: true,
+            ...opts,
+          });
+          return data;
+        }
         const { data } = await grid.requestJson<BatchJobRecord>({
           method: "POST",
           path: "/v1/batch/jobs",
@@ -566,13 +608,37 @@ export class ForwardClient {
         });
         return data;
       },
-      cancel: async (jobId: string, opts?: RequestOptions): Promise<BatchJobRecord> => {
-        const { data } = await grid.requestJson<BatchJobRecord>({
-          method: "POST",
-          path: `/v1/batch/jobs/${encodeURIComponent(jobId)}/cancel`,
+      listOpenAI: async (
+        params?: { limit?: number; after?: string },
+        opts?: RequestOptions,
+      ): Promise<BatchJobListResponse> => {
+        const { data } = await grid.requestJson<BatchJobListResponse>({
+          method: "GET",
+          path: "/v1/batches",
+          query: params,
           ...opts,
         });
         return data;
+      },
+      cancel: async (jobId: string, opts?: RequestOptions): Promise<BatchJobRecord> => {
+        try {
+          const { data } = await grid.requestJson<BatchJobRecord>({
+            method: "POST",
+            path: `/v1/batch/jobs/${encodeURIComponent(jobId)}/cancel`,
+            ...opts,
+          });
+          return data;
+        } catch (err) {
+          if (err instanceof ForwardApiError && err.statusCode === 404) {
+            const { data } = await grid.requestJson<BatchJobRecord>({
+              method: "POST",
+              path: `/v1/batches/${encodeURIComponent(jobId)}/cancel`,
+              ...opts,
+            });
+            return data;
+          }
+          throw err;
+        }
       },
       wait: async (jobId: string, opts?: LifecycleWaitOptions): Promise<BatchJobRecord> => {
         const { resource } = await grid.waitForLifecycle<BatchJobRecord>(
@@ -591,6 +657,36 @@ export class ForwardClient {
   get agents() {
     const api = this.apiTransport;
     const grid = this.gridTransport;
+
+    const agentRequest = async <T>(
+      method: "GET" | "POST",
+      apiPath: string,
+      gridPath: string,
+      body?: unknown,
+      opts?: RequestOptions & { idempotent?: boolean },
+    ): Promise<T> => {
+      try {
+        const { data } = await api.requestJson<T>({
+          method,
+          path: apiPath,
+          ...(body !== undefined ? { body } : {}),
+          ...opts,
+        });
+        return data;
+      } catch (err) {
+        if (err instanceof ForwardApiError && err.statusCode === 404) {
+          const { data } = await grid.requestJson<T>({
+            method,
+            path: gridPath,
+            ...(body !== undefined ? { body } : {}),
+            ...opts,
+          });
+          return data;
+        }
+        throw err;
+      }
+    };
+
     return {
       catalog: async (opts?: RequestOptions): Promise<AgentCatalogResponse> => {
         const { data } = await grid.requestJson<AgentCatalogResponse>({
@@ -607,24 +703,13 @@ export class ForwardClient {
           tier_policy: (req.tier_policy ?? "flash_first").replace(/-/g, "_"),
           history_length: req.history_length ?? 0,
         };
-        const { data } = await api.requestJson<AgentEstimateResponse>({
-          method: "POST",
-          path: "/v1/agent/estimate",
-          body: payload,
-          ...opts,
-        });
-        return data;
+        return agentRequest<AgentEstimateResponse>("POST", "/v1/agent/estimate", "/v1/agents/estimate", payload, opts);
       },
-      delegate: async (req: AgentDelegateRequest, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "POST",
-          path: "/v1/agent/delegate",
-          body: req,
+      delegate: async (req: AgentDelegateRequest, opts?: RequestOptions): Promise<AgentRunRecord> =>
+        agentRequest<AgentRunRecord>("POST", "/v1/agent/delegate", "/v1/agents/delegate", req, {
           idempotent: true,
           ...opts,
-        });
-        return data;
-      },
+        }),
       listRuns: async (params?: { limit?: number }, opts?: RequestOptions): Promise<AgentRunListResponse> => {
         const { data } = await grid.requestJson<AgentRunListResponse>({
           method: "GET",
@@ -635,60 +720,70 @@ export class ForwardClient {
         return data;
       },
       getRun: async (runId: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "GET",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentRunRecord>("GET", `/v1/agent/runs/${enc}`, `/v1/agents/runs/${enc}`, undefined, opts);
       },
       getRunByIdempotencyKey: async (idempotencyKey: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "GET",
-          path: `/v1/agent/runs/by-idempotency/${encodeURIComponent(idempotencyKey)}`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(idempotencyKey);
+        return agentRequest<AgentRunRecord>(
+          "GET",
+          `/v1/agent/runs/by-idempotency/${enc}`,
+          `/v1/agents/runs/by-idempotency/${enc}`,
+          undefined,
+          opts,
+        );
       },
       getReceipt: async (runId: string, opts?: RequestOptions): Promise<AgentReceiptRecord> => {
-        const { data } = await api.requestJson<AgentReceiptRecord>({
-          method: "GET",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}/receipt`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentReceiptRecord>(
+          "GET",
+          `/v1/agent/runs/${enc}/receipt`,
+          `/v1/agents/runs/${enc}/receipt`,
+          undefined,
+          opts,
+        );
       },
       resume: async (runId: string, req: AgentResumeRequest, opts?: RequestOptions): Promise<AgentRunRecord> => {
         const body: Record<string, unknown> = { decision: req.decision };
         if (req.note !== undefined) {
           body.note = req.note;
         }
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "POST",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}/resume`,
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentRunRecord>(
+          "POST",
+          `/v1/agent/runs/${enc}/resume`,
+          `/v1/agents/runs/${enc}/resume`,
           body,
-          ...opts,
-        });
-        return data;
+          opts,
+        );
       },
       cancel: async (runId: string, opts?: RequestOptions): Promise<AgentRunRecord> => {
-        const { data } = await api.requestJson<AgentRunRecord>({
-          method: "POST",
-          path: `/v1/agent/runs/${encodeURIComponent(runId)}/cancel`,
-          ...opts,
-        });
-        return data;
+        const enc = encodeURIComponent(runId);
+        return agentRequest<AgentRunRecord>(
+          "POST",
+          `/v1/agent/runs/${enc}/cancel`,
+          `/v1/agents/runs/${enc}/cancel`,
+          undefined,
+          opts,
+        );
       },
       wait: async (runId: string, opts?: LifecycleWaitOptions): Promise<AgentRunRecord> => {
-        const { resource } = await api.waitForLifecycle<AgentRunRecord>(
-          `/v1/agent/runs/${encodeURIComponent(runId)}`,
-          {
-            terminalStates: opts?.terminalStates ?? DEFAULT_AGENT_TERMINAL_STATES,
-            maxPolls: opts?.maxPolls,
-            signal: opts?.signal,
-          },
-        );
-        return resource;
+        const enc = encodeURIComponent(runId);
+        const waitOpts = {
+          terminalStates: opts?.terminalStates ?? DEFAULT_AGENT_TERMINAL_STATES,
+          maxPolls: opts?.maxPolls,
+          signal: opts?.signal,
+        };
+        try {
+          const { resource } = await api.waitForLifecycle<AgentRunRecord>(`/v1/agent/runs/${enc}`, waitOpts);
+          return resource;
+        } catch (err) {
+          if (err instanceof ForwardApiError && err.statusCode === 404) {
+            const { resource } = await grid.waitForLifecycle<AgentRunRecord>(`/v1/agents/runs/${enc}`, waitOpts);
+            return resource;
+          }
+          throw err;
+        }
       },
     };
   }
@@ -1108,7 +1203,7 @@ export class ForwardClient {
           try {
             const { data } = await probeTransport.requestJson<Record<string, unknown>>({
               method: "GET",
-              path: "/health",
+              path: "/v1/models",
               signal: opts?.signal,
             });
             verification = data;
@@ -1295,6 +1390,203 @@ export class ForwardClient {
             status: params?.status,
             limit: params?.limit ?? 50,
           },
+          ...opts,
+        });
+        return data;
+      },
+      shared: async (
+        params?: { assignedToMe?: boolean },
+        opts?: RequestOptions,
+      ): Promise<SharedClustersResponse> => {
+        const { data } = await grid.requestJson<SharedClustersResponse>({
+          method: "GET",
+          path: "/v1/clusters/shared",
+          query: params?.assignedToMe ? { assignedToMe: "true" } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      connectionInfo: async (
+        clusterId: string,
+        params?: { ownerOrgId?: string },
+        opts?: RequestOptions,
+      ): Promise<ClusterConnectionInfo> => {
+        const owner = params?.ownerOrgId?.trim();
+        const { data } = await grid.requestJson<ClusterConnectionInfo>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/connection-info`,
+          query: owner ? { ownerOrgId: owner } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      actionAuthority: async (opts?: RequestOptions): Promise<ClusterActionAuthorityResponse> => {
+        const { data } = await grid.requestJson<ClusterActionAuthorityResponse>({
+          method: "GET",
+          path: "/v1/clusters/action-authority",
+          ...opts,
+        });
+        return data;
+      },
+      listApprovals: async (
+        clusterId: string,
+        params?: { includeInactive?: boolean },
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals`,
+          query: params?.includeInactive ? { includeInactive: "true" } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      grantApproval: async (
+        clusterId: string,
+        req: GrantClusterCompanyApprovalBody,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      revokeApproval: async (
+        clusterId: string,
+        approvalId: string,
+        reason?: string,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "DELETE",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals/${encodeURIComponent(approvalId)}`,
+          body: reason ? { reason } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      assignApprovalMember: async (
+        clusterId: string,
+        approvalId: string,
+        req: AssignClusterApprovalMemberBody,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals/${encodeURIComponent(approvalId)}/members`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      removeApprovalMember: async (
+        clusterId: string,
+        approvalId: string,
+        memberUserId: string,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "DELETE",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/access/approvals/${encodeURIComponent(approvalId)}/members/${encodeURIComponent(memberUserId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      listActionRequests: async (
+        clusterId: string,
+        params?: { status?: ClusterActionRequestStatus },
+        opts?: RequestOptions,
+      ): Promise<{ actionRequests: ClusterActionRequest[]; count: number }> => {
+        const { data } = await grid.requestJson<{ actionRequests: ClusterActionRequest[]; count: number }>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests`,
+          query: params?.status ? { status: params.status } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      getActionRequest: async (
+        clusterId: string,
+        requestId: string,
+        opts?: RequestOptions,
+      ): Promise<{ actionRequest: ClusterActionRequest }> => {
+        const { data } = await grid.requestJson<{ actionRequest: ClusterActionRequest }>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests/${encodeURIComponent(requestId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      createActionRequest: async (
+        clusterId: string,
+        req: CreateClusterActionRequestBody,
+        opts?: RequestOptions,
+      ): Promise<{ actionRequest: ClusterActionRequest }> => {
+        const { data } = await grid.requestJson<{ actionRequest: ClusterActionRequest }>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests`,
+          body: req,
+          actForOrg: opts?.actForOrg ?? req.ownerOrgId,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      decideActionRequest: async (
+        clusterId: string,
+        requestId: string,
+        req: DecideClusterActionRequestBody,
+        opts?: RequestOptions,
+      ): Promise<{ actionRequest: ClusterActionRequest }> => {
+        const { data } = await grid.requestJson<{ actionRequest: ClusterActionRequest }>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/action-requests/${encodeURIComponent(requestId)}/decide`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      listMaintenanceWindows: async (
+        clusterId: string,
+        params?: { includeInactive?: boolean },
+        opts?: RequestOptions,
+      ): Promise<{ maintenanceWindows: ClusterMaintenanceWindow[]; count: number }> => {
+        const { data } = await grid.requestJson<{ maintenanceWindows: ClusterMaintenanceWindow[]; count: number }>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/maintenance-windows`,
+          query: params?.includeInactive ? { includeInactive: "true" } : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      createMaintenanceWindow: async (
+        clusterId: string,
+        req: CreateClusterMaintenanceWindowBody,
+        opts?: RequestOptions,
+      ): Promise<{ maintenanceWindow: ClusterMaintenanceWindow }> => {
+        const { data } = await grid.requestJson<{ maintenanceWindow: ClusterMaintenanceWindow }>({
+          method: "POST",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/maintenance-windows`,
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      revokeMaintenanceWindow: async (
+        clusterId: string,
+        windowId: string,
+        opts?: RequestOptions,
+      ): Promise<{ maintenanceWindow: ClusterMaintenanceWindow }> => {
+        const { data } = await grid.requestJson<{ maintenanceWindow: ClusterMaintenanceWindow }>({
+          method: "DELETE",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/maintenance-windows/${encodeURIComponent(windowId)}`,
           ...opts,
         });
         return data;

@@ -11,6 +11,7 @@ export enum CliExitCode {
   RATE_LIMITED = 7,
   TRANSIENT = 8,
   TIMEOUT = 9,
+  AWAITING_OWNER_AGREEMENT = 20,
 }
 
 const SECRET_RE =
@@ -67,7 +68,21 @@ export class ForwardApiError extends Error {
     if (this.statusCode === 401) return CliExitCode.AUTH;
     if (this.statusCode === 403) return CliExitCode.ENTITLEMENT;
     if (this.statusCode === 404) return CliExitCode.NOT_FOUND;
-    if (this.statusCode === 409 || this.statusCode === 412) return CliExitCode.CONFLICT;
+    if (this.statusCode === 409 || this.statusCode === 412) {
+      const detailCode =
+        this.detail && typeof this.detail === "object" && "code" in (this.detail as Record<string, unknown>)
+          ? String((this.detail as Record<string, unknown>).code ?? "")
+          : "";
+      if (
+        this.code === "OWNER_AGREEMENT_REQUIRED" ||
+        this.code === "ACTION_AGREEMENT_NOT_APPROVED" ||
+        detailCode === "OWNER_AGREEMENT_REQUIRED" ||
+        detailCode === "ACTION_AGREEMENT_NOT_APPROVED"
+      ) {
+        return CliExitCode.AWAITING_OWNER_AGREEMENT;
+      }
+      return CliExitCode.CONFLICT;
+    }
     if (this.statusCode === 429) return CliExitCode.RATE_LIMITED;
     if (this.statusCode >= 500) return CliExitCode.TRANSIENT;
     if (this.statusCode === 400 || this.statusCode === 422) return CliExitCode.USAGE;

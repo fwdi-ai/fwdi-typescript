@@ -8,7 +8,7 @@ Official zero-runtime-dependency TypeScript SDK for **Forward Intelligence** (`a
 ## Install
 
 ```bash
-npm install --save-exact @fwdi/sdk@0.2.0
+npm install --save-exact @fwdi/sdk@0.2.1
 ```
 
 ## 60-Second Quickstart

@@ -6,6 +6,7 @@ import {
   type TokenProvider,
 } from "./auth.js";
 import { ForwardApiError, maskSecret, redactSecrets } from "./errors.js";
+import { GeneratedOperationsClient } from "./generated/index.js";
 import { ForwardHttpTransport, type SleepFn } from "./transport.js";
 import type {
   AddFederationRuleRequest,
@@ -335,6 +336,8 @@ export class ForwardClient {
   readonly apiTransport: ForwardHttpTransport;
   readonly gridTransport: ForwardHttpTransport;
   readonly authTransport: ForwardHttpTransport;
+  /** Full contract-generated operations client covering 100% of public & partner OpenAPI v1 operations. */
+  readonly ops: GeneratedOperationsClient;
 
   private readonly fetchImpl?: FetchLike;
   private readonly sleepImpl?: SleepFn;
@@ -406,6 +409,44 @@ export class ForwardClient {
       fetch: opts.fetch,
       sleep: opts.sleep,
     });
+    this.ops = new GeneratedOperationsClient({
+      grid: this.gridTransport,
+      api: this.apiTransport,
+      auth: this.authTransport,
+    });
+  }
+
+  /** Ergonomic Launchpad / Compute Pods resource (`client.pods.*`). */
+  get pods() {
+    const g = this.ops.compute;
+    return {
+      availability: (query?: Record<string, string | number | boolean | string[] | undefined>, opts?: RequestOptions) =>
+        g.getComputeAvailability({ ...opts, query }),
+      list: (query?: Record<string, string | number | boolean | string[] | undefined>, opts?: RequestOptions) =>
+        g.listComputePods({ ...opts, query }),
+      create: (body: Record<string, unknown>, opts?: RequestOptions) => g.createComputePod(body, opts),
+      get: (podId: string, opts?: RequestOptions) => g.getComputePod(podId, opts),
+      delete: (podId: string, opts?: RequestOptions) => g.deleteComputePod(podId, opts),
+      exec: (podId: string, body: Record<string, unknown>, opts?: RequestOptions) => g.execComputePod(podId, body, opts),
+      sshToken: (podId: string, body?: Record<string, unknown>, opts?: RequestOptions) =>
+        g.createComputePodSshToken(podId, body, opts),
+      ports: (podId: string, opts?: RequestOptions) => g.listComputePodPorts(podId, opts),
+      tunnels: {
+        list: (podId: string, opts?: RequestOptions) => g.listComputePodTunnels(podId, opts),
+        create: (podId: string, body: Record<string, unknown>, opts?: RequestOptions) =>
+          g.createComputePodTunnel(podId, body, opts),
+      },
+    };
+  }
+
+  /** SecOps & Managed Security operations (`client.secops.*`). */
+  get secops() {
+    return this.ops.secops;
+  }
+
+  /** Marketplace, Elastic Yield & Reseller operations (`client.marketplace.*`). */
+  get marketplace() {
+    return this.ops.marketplace;
   }
 
   setActingFor(ownerOrgId?: string, actionRequestId?: string): void {

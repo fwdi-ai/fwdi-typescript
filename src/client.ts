@@ -1591,6 +1591,308 @@ export class ForwardClient {
         });
         return data;
       },
+      attestation: async (clusterId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: `/v1/clusters/${encodeURIComponent(clusterId)}/attestation`,
+          ...opts,
+        });
+        return data;
+      },
+      validation: {
+        list: async (clusterId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs`,
+            ...opts,
+          });
+          return data;
+        },
+        create: async (
+          clusterId: string,
+          req: {
+            customer_reference: string;
+            contract_reference?: string;
+            supersedes_run_id?: string;
+            profile?: "standard" | "deep";
+            baseline_id?: string;
+          },
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "POST",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs`,
+            body: req,
+            idempotent: true,
+            ...opts,
+          });
+          return data;
+        },
+        get: async (clusterId: string, runId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs/${encodeURIComponent(runId)}`,
+            ...opts,
+          });
+          return data;
+        },
+        export: async (
+          clusterId: string,
+          runId: string,
+          format: "json" | "csv" | "html" | "pdf" | "zip" = "json",
+          opts?: RequestOptions,
+        ): Promise<Uint8Array> => {
+          const { data } = await grid.requestBytes({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs/${encodeURIComponent(runId)}/export`,
+            query: { format },
+            ...opts,
+          });
+          return data;
+        },
+        downloadArtifact: async (
+          clusterId: string,
+          runId: string,
+          artifactId: string,
+          opts?: RequestOptions,
+        ): Promise<Uint8Array> => {
+          const { data } = await grid.requestBytes({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`,
+            ...opts,
+          });
+          return data;
+        },
+        handoff: async (
+          clusterId: string,
+          runId: string,
+          req: { action: "release" | "deliver" | "acknowledge"; package_sha256: string },
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "POST",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs/${encodeURIComponent(runId)}/handoff`,
+            body: req,
+            ...opts,
+          });
+          return data;
+        },
+        cancel: async (clusterId: string, runId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "POST",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs/${encodeURIComponent(runId)}/cancel`,
+            ...opts,
+          });
+          return data;
+        },
+        getAttestation: async (
+          clusterId: string,
+          runId: string,
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs/${encodeURIComponent(runId)}/attestation`,
+            ...opts,
+          });
+          return data;
+        },
+        verifyAttestation: async (
+          clusterId: string,
+          runId: string,
+          envelope: Record<string, unknown>,
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "POST",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/validation-runs/${encodeURIComponent(runId)}/attestation/verify`,
+            body: envelope,
+            ...opts,
+          });
+          return data;
+        },
+      },
+      healthChecks: {
+        catalog: async (clusterId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/health-checks/catalog`,
+            ...opts,
+          });
+          return data;
+        },
+        list: async (
+          clusterId: string,
+          params?: { limit?: number; after?: string },
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const query: Record<string, string> = {};
+          if (params?.limit !== undefined) query.limit = String(params.limit);
+          if (params?.after) query.after = params.after;
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/health-checks`,
+            query: Object.keys(query).length ? query : undefined,
+            ...opts,
+          });
+          return data;
+        },
+        create: async (
+          clusterId: string,
+          req: {
+            checkType: string;
+            profile?: "standard" | "deep";
+            nodeAliases?: string[];
+            params?: Record<string, unknown>;
+            force?: boolean;
+          },
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "POST",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/health-checks`,
+            body: req,
+            idempotent: true,
+            ...opts,
+          });
+          return data;
+        },
+        get: async (
+          clusterId: string,
+          checkRunId: string,
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/health-checks/${encodeURIComponent(checkRunId)}`,
+            ...opts,
+          });
+          return data;
+        },
+        nodeOutput: async (
+          clusterId: string,
+          checkRunId: string,
+          nodeAlias: string,
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/health-checks/${encodeURIComponent(checkRunId)}/nodes/${encodeURIComponent(nodeAlias)}/output`,
+            ...opts,
+          });
+          return data;
+        },
+        cancel: async (
+          clusterId: string,
+          checkRunId: string,
+          opts?: RequestOptions,
+        ): Promise<Record<string, unknown>> => {
+          const { data } = await grid.requestJson<Record<string, unknown>>({
+            method: "POST",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/health-checks/${encodeURIComponent(checkRunId)}/cancel`,
+            ...opts,
+          });
+          return data;
+        },
+        export: async (
+          clusterId: string,
+          checkRunId: string,
+          format: "json" | "csv" | "html" | "pdf" = "json",
+          opts?: RequestOptions,
+        ): Promise<Uint8Array> => {
+          const { data } = await grid.requestBytes({
+            method: "GET",
+            path: `/v1/clusters/${encodeURIComponent(clusterId)}/health-checks/${encodeURIComponent(checkRunId)}/export`,
+            query: { format },
+            ...opts,
+          });
+          return data;
+        },
+      },
+    };
+  }
+
+  get benchmarks() {
+    const grid = this.gridTransport;
+    return {
+      listBaselines: async (opts?: RequestOptions): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: "/v1/benchmarks/baselines",
+          ...opts,
+        });
+        return data;
+      },
+      verify: async (
+        req: Record<string, unknown>,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: "/v1/benchmarks/verify",
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+      createRun: async (
+        req: Record<string, unknown>,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: "/v1/benchmarks/runs",
+          body: req,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      listRuns: async (
+        params?: { clusterId?: string; limit?: number; after?: string },
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const query: Record<string, string> = {};
+        if (params?.clusterId) query.cluster_id = params.clusterId;
+        if (params?.limit !== undefined) query.limit = String(params.limit);
+        if (params?.after) query.after = params.after;
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: "/v1/benchmarks/runs",
+          query: Object.keys(query).length ? query : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      getRun: async (runId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: `/v1/benchmarks/runs/${encodeURIComponent(runId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      getAttestation: async (runId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: `/v1/benchmarks/runs/${encodeURIComponent(runId)}/attestation`,
+          ...opts,
+        });
+        return data;
+      },
+      verifyAttestation: async (
+        runId: string,
+        envelope: Record<string, unknown>,
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: `/v1/benchmarks/runs/${encodeURIComponent(runId)}/attestation/verify`,
+          body: envelope,
+          ...opts,
+        });
+        return data;
+      },
     };
   }
 

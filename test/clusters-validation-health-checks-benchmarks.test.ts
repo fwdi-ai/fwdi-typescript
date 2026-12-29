@@ -70,10 +70,15 @@ describe("Dedicated AI Clusters validation, attestation, healthChecks, and bench
       signatures: [],
     });
 
+    await client.reservations.list({ status: "active", region: "us-central1", acceleratorType: "B200" });
+    await client.reservations.get("cr_1");
+    await client.reservations.check("cr_1", { gpuCount: 8, acceleratorType: "B200", region: "us-central1" });
+
     const urls = calls.map((c) => c.url);
     expect(urls.some((u) => u.endsWith("/v1/clusters/clu_1/attestation"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/v1/clusters/clu_1/validation-runs/vr_1/attestation/verify"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/v1/clusters/clu_1/health-checks/hc_1/nodes/node-001/output"))).toBe(true);
     expect(urls.some((u) => u.endsWith("/v1/benchmarks/runs/br_1/attestation/verify"))).toBe(true);
+    expect(urls.some((u) => u.endsWith("/v1/reservations/cr_1/check"))).toBe(true);
   });
 });

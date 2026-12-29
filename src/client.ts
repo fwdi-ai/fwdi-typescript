@@ -1896,6 +1896,57 @@ export class ForwardClient {
     };
   }
 
+  get reservations() {
+    const grid = this.gridTransport;
+    return {
+      list: async (
+        params?: {
+          status?: string;
+          region?: string;
+          acceleratorType?: string;
+          limit?: number;
+          after?: string;
+        },
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const query: Record<string, string> = {};
+        if (params?.status) query.status = params.status;
+        if (params?.region) query.region = params.region;
+        if (params?.acceleratorType) query.accelerator_type = params.acceleratorType;
+        if (params?.limit !== undefined) query.limit = String(params.limit);
+        if (params?.after) query.after = params.after;
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: "/v1/reservations",
+          query: Object.keys(query).length ? query : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      get: async (reservationId: string, opts?: RequestOptions): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "GET",
+          path: `/v1/reservations/${encodeURIComponent(reservationId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      check: async (
+        reservationId: string,
+        req: { gpuCount: number; acceleratorType?: string; region?: string },
+        opts?: RequestOptions,
+      ): Promise<Record<string, unknown>> => {
+        const { data } = await grid.requestJson<Record<string, unknown>>({
+          method: "POST",
+          path: `/v1/reservations/${encodeURIComponent(reservationId)}/check`,
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
   get sandboxes() {
     const grid = this.gridTransport;
     return {

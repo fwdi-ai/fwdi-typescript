@@ -10,6 +10,12 @@ export {
   type TokenProvider,
 } from "./auth.js";
 export {
+  isValidCidr,
+  validateCidrAllowlist,
+  validateComputePodCreateAllowlists,
+  validateComputePodTunnelAllowlists,
+} from "./cidr.js";
+export {
   DEFAULT_API_BASE_URL,
   DEFAULT_GRID_BASE_URL,
   ForwardClient,

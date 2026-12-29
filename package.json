@@ -1,9 +1,10 @@
 {
   "name": "@fwdi/sdk",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Official TypeScript SDK for Forward Intelligence (api.fwdi.ai, bff.fwdi.ai & auth.fwdi.ai)",
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": false,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fwdi-ai/fwdi-typescript.git"
@@ -16,6 +17,8 @@
     "inference",
     "ai",
     "deployments",
+    "clusters",
+    "compute",
     "typescript"
   ],
   "files": [
@@ -31,6 +34,71 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./agents": {
+      "types": "./dist/areas/agents.d.ts",
+      "import": "./dist/areas/agents.js",
+      "require": "./dist/areas/agents.cjs"
+    },
+    "./clusters": {
+      "types": "./dist/areas/clusters.d.ts",
+      "import": "./dist/areas/clusters.js",
+      "require": "./dist/areas/clusters.cjs"
+    },
+    "./compute": {
+      "types": "./dist/areas/compute.d.ts",
+      "import": "./dist/areas/compute.js",
+      "require": "./dist/areas/compute.cjs"
+    },
+    "./deployments": {
+      "types": "./dist/areas/deployments.d.ts",
+      "import": "./dist/areas/deployments.js",
+      "require": "./dist/areas/deployments.cjs"
+    },
+    "./files-batch": {
+      "types": "./dist/areas/files-batch.d.ts",
+      "import": "./dist/areas/files-batch.js",
+      "require": "./dist/areas/files-batch.cjs"
+    },
+    "./identity": {
+      "types": "./dist/areas/identity.d.ts",
+      "import": "./dist/areas/identity.js",
+      "require": "./dist/areas/identity.cjs"
+    },
+    "./inference": {
+      "types": "./dist/areas/inference.d.ts",
+      "import": "./dist/areas/inference.js",
+      "require": "./dist/areas/inference.cjs"
+    },
+    "./marketplace": {
+      "types": "./dist/areas/marketplace.d.ts",
+      "import": "./dist/areas/marketplace.js",
+      "require": "./dist/areas/marketplace.cjs"
+    },
+    "./model-factory": {
+      "types": "./dist/areas/model-factory.d.ts",
+      "import": "./dist/areas/model-factory.js",
+      "require": "./dist/areas/model-factory.cjs"
+    },
+    "./reservations": {
+      "types": "./dist/areas/reservations.d.ts",
+      "import": "./dist/areas/reservations.js",
+      "require": "./dist/areas/reservations.cjs"
+    },
+    "./sandboxes": {
+      "types": "./dist/areas/sandboxes.d.ts",
+      "import": "./dist/areas/sandboxes.js",
+      "require": "./dist/areas/sandboxes.cjs"
+    },
+    "./secops": {
+      "types": "./dist/areas/secops.d.ts",
+      "import": "./dist/areas/secops.js",
+      "require": "./dist/areas/secops.cjs"
+    },
+    "./workspace": {
+      "types": "./dist/areas/workspace.d.ts",
+      "import": "./dist/areas/workspace.js",
+      "require": "./dist/areas/workspace.cjs"
     }
   },
   "engines": {

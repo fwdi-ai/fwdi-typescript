@@ -121,6 +121,11 @@ export class ForwardHttpTransport {
         headers["Content-Type"] = "application/json";
       }
       requestBody = JSON.stringify(params.body);
+    } else if (method === "POST" || method === "PUT" || method === "PATCH") {
+      const hasContentLength = Object.keys(headers).some((k) => k.toLowerCase() === "content-length");
+      if (!hasContentLength) {
+        headers["Content-Length"] = "0";
+      }
     }
 
     let refreshedToken = false;
@@ -193,6 +198,46 @@ export class ForwardHttpTransport {
     return { data: new Uint8Array(buffer), response };
   }
 
+  /** Stream a large response body without buffering the entire file in memory. */
+  async downloadStream(params: HttpRequestParams): Promise<{
+    stream: ReadableStream<Uint8Array>;
+    contentType: string;
+    contentLength: number | null;
+    response: Response;
+  }> {
+    const response = await this.requestRaw({
+      ...params,
+      headers: { Accept: "*/*", ...(params.headers ?? {}) },
+    });
+    if (!response.body) {
+      throw new Error(`Empty response body for streaming download ${params.path}`);
+    }
+    const rawLen = response.headers.get("content-length");
+    const parsedLen = rawLen !== null && /^\d+$/.test(rawLen.trim()) ? Number(rawLen.trim()) : null;
+    return {
+      stream: response.body,
+      contentType: response.headers.get("content-type") ?? "application/octet-stream",
+      contentLength: parsedLen,
+      response,
+    };
+  }
+
+  /** Upload a streaming or binary payload (`ReadableStream`, `Uint8Array`, `Blob`, or `FormData`). */
+  async uploadStream<T = Record<string, unknown>>(
+    params: Omit<HttpRequestParams, "body" | "rawBody"> & { body: BodyInit },
+  ): Promise<{ data: T; response: Response }> {
+    const response = await this.requestRaw({
+      ...params,
+      rawBody: params.body,
+    });
+    if (response.status === 204) {
+      return { data: {} as T, response };
+    }
+    const ctype = response.headers.get("content-type") ?? "";
+    const data = (ctype.includes("json") ? await response.json() : await response.text()) as T;
+    return { data, response };
+  }
+
   async *paginateCursor<T>(
     path: string,
     itemsKey: string,
@@ -230,18 +275,29 @@ export class ForwardHttpTransport {
     path: string,
     opts?: {
       terminalStates?: string[];
+      awaitingHumanStates?: string[];
       maxPolls?: number;
+      timeoutMs?: number;
       signal?: AbortSignal;
     },
-  ): Promise<{ resource: T; polls: number }> {
+  ): Promise<{ resource: T; polls: number; awaitingHuman: boolean }> {
     const terminal = new Set(
-      (opts?.terminalStates ?? ["running", "succeeded", "completed", "failed", "cancelled", "deleted"]).map((s) =>
+      (opts?.terminalStates ?? ["running", "succeeded", "completed", "failed", "cancelled", "canceled", "deleted"]).map(
+        (s) => s.toLowerCase(),
+      ),
+    );
+    const awaitingHumanSet = new Set(
+      (opts?.awaitingHumanStates ?? ["awaiting_approval", "interrupted", "waiting_for_approval"]).map((s) =>
         s.toLowerCase(),
       ),
     );
     const maxPolls = opts?.maxPolls ?? 60;
+    const deadline = opts?.timeoutMs !== undefined ? Date.now() + opts.timeoutMs : undefined;
     let polls = 0;
     while (polls < maxPolls) {
+      if (deadline !== undefined && Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ${path} after ${opts?.timeoutMs}ms (${polls} polls).`);
+      }
       polls += 1;
       const result: { data: T; response: Response } = await this.requestJson<T>({
         method: "GET",
@@ -251,8 +307,11 @@ export class ForwardHttpTransport {
       const currentStatus = String(result.data.status ?? result.data.observedState ?? "")
         .trim()
         .toLowerCase();
+      if (awaitingHumanSet.has(currentStatus)) {
+        return { resource: result.data, polls, awaitingHuman: true };
+      }
       if (terminal.has(currentStatus)) {
-        return { resource: result.data, polls };
+        return { resource: result.data, polls, awaitingHuman: false };
       }
       const rawPollAfter = result.response.headers.get("x-poll-after");
       const pollSec = rawPollAfter ? Number(rawPollAfter) : 1;
@@ -282,11 +341,25 @@ export class ForwardHttpTransport {
           const line = rawLine.trim();
           if (!line.startsWith("data:")) continue;
           const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-          yield JSON.parse(payload) as T;
+          if (!payload || payload === "[DONE]") {
+            if (payload === "[DONE]") return;
+            continue;
+          }
+          const parsed = JSON.parse(payload) as Record<string, unknown>;
+          if (parsed && typeof parsed === "object" && "error" in parsed && parsed.error) {
+            const errObj = parsed.error as Record<string, unknown>;
+            const msg = typeof errObj === "string" ? errObj : String(errObj.message ?? "Mid-stream error");
+            throw new Error(`SSE stream error: ${msg}`);
+          }
+          yield parsed as T;
         }
       }
     } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore cancel errors on already-closed streams.
+      }
       reader.releaseLock();
     }
   }

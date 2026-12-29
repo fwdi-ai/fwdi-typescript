@@ -5,7 +5,13 @@ import {
   StaticBearerTokenProvider,
   type TokenProvider,
 } from "./auth.js";
+import {
+  validateCidrAllowlist,
+  validateComputePodCreateAllowlists,
+  validateComputePodTunnelAllowlists,
+} from "./cidr.js";
 import { ForwardApiError, maskSecret, redactSecrets } from "./errors.js";
+import { GeneratedOperationsClient } from "./generated/index.js";
 import { ForwardHttpTransport, type SleepFn } from "./transport.js";
 import type {
   AddFederationRuleRequest,
@@ -59,14 +65,32 @@ import type {
   ComputeExecRequest,
   ComputeExecResponse,
   ComputeLaunchRequest,
+  ComputePodAvailabilityQuery,
+  ComputePodAvailabilityResponse,
+  ComputePodExecRequest,
+  ComputePodExecResponse,
+  ComputePodListQuery,
+  ComputePodListResponse,
+  ComputePodLogsQuery,
+  ComputePodLogsResponse,
+  ComputePodPortsResponse,
+  ComputePodRecord,
+  ComputePodSshTokenRequest,
+  ComputePodSshTokenResponse,
+  ComputePodTunnelListResponse,
+  ComputePodTunnelRecord,
   ComputeSkuListResponse,
   ComputeSkuQuery,
   ComputeTerminateResponse,
   CreateApiKeyRequest,
   CreateBatchJobRequest,
+  CreateComputePodRequest,
+  CreateComputePodTunnelRequest,
   CreateDeploymentRequest,
   CreateFileBatchRequest,
+  CreateSandboxNetworkRequest,
   CreateSandboxRequest,
+  CreateSandboxTunnelRequest,
   CreateServiceAccountCredentialRequest,
   CreateServiceAccountCredentialResponse,
   CreateServiceAccountRequest,
@@ -94,6 +118,8 @@ import type {
   HostedEvalRunRequest,
   IngestTraceRequest,
   LifecycleWaitOptions,
+  MessageCreateRequest,
+  MessageCreateResponse,
   ModelRecord,
   NonGenerativeEvalRequest,
   NonGenerativeEvalResponse,
@@ -107,15 +133,26 @@ import type {
   PublicStatusResponse,
   RequestOptions,
   RotateApiKeyRequest,
+  SandboxCapabilitiesResponse,
   SandboxDeleteResponse,
   SandboxExecRequest,
   SandboxExecResponse,
   SandboxForkRequest,
   SandboxForkResponse,
   SandboxListResponse,
+  SandboxNetworkListResponse,
+  SandboxNetworkRecord,
   SandboxRecord,
   SandboxSnapshotRequest,
   SandboxSnapshotResponse,
+  SandboxSshTokenRequest,
+  SandboxSshTokenResponse,
+  SandboxTunnelListResponse,
+  SandboxTunnelRecord,
+  SchedulerAvailabilityQuery,
+  SchedulerAvailabilityResponse,
+  SchedulerQuoteRequest,
+  SchedulerQuoteResponse,
   ServiceAccountCredentialListResponse,
   ServiceAccountCredentialRevokeResponse,
   ServiceAccountDeleteResponse,
@@ -140,6 +177,7 @@ import type {
   TrainingPlanRecord,
   UpdateDeploymentRequest,
   UpdateServiceAccountRequest,
+  UpgradeOpenShellRequest,
   UploadFileRequest,
   UsageAlertsResponse,
   UsageAuthorizationCheckRequest,
@@ -335,6 +373,8 @@ export class ForwardClient {
   readonly apiTransport: ForwardHttpTransport;
   readonly gridTransport: ForwardHttpTransport;
   readonly authTransport: ForwardHttpTransport;
+  /** Full contract-generated operations client covering 100% of public & partner OpenAPI v1 operations. */
+  readonly ops: GeneratedOperationsClient;
 
   private readonly fetchImpl?: FetchLike;
   private readonly sleepImpl?: SleepFn;
@@ -406,6 +446,44 @@ export class ForwardClient {
       fetch: opts.fetch,
       sleep: opts.sleep,
     });
+    this.ops = new GeneratedOperationsClient({
+      grid: this.gridTransport,
+      api: this.apiTransport,
+      auth: this.authTransport,
+    });
+  }
+
+  /** Ergonomic Launchpad / Compute Pods resource (`client.pods.*`). */
+  get pods() {
+    const g = this.ops.compute;
+    return {
+      availability: (query?: Record<string, string | number | boolean | string[] | undefined>, opts?: RequestOptions) =>
+        g.getComputeAvailability({ ...opts, query }),
+      list: (query?: Record<string, string | number | boolean | string[] | undefined>, opts?: RequestOptions) =>
+        g.listComputePods({ ...opts, query }),
+      create: (body: Record<string, unknown>, opts?: RequestOptions) => g.createComputePod(body, opts),
+      get: (podId: string, opts?: RequestOptions) => g.getComputePod(podId, opts),
+      delete: (podId: string, opts?: RequestOptions) => g.deleteComputePod(podId, opts),
+      exec: (podId: string, body: Record<string, unknown>, opts?: RequestOptions) => g.execComputePod(podId, body, opts),
+      sshToken: (podId: string, body?: Record<string, unknown>, opts?: RequestOptions) =>
+        g.createComputePodSshToken(podId, body, opts),
+      ports: (podId: string, opts?: RequestOptions) => g.listComputePodPorts(podId, opts),
+      tunnels: {
+        list: (podId: string, opts?: RequestOptions) => g.listComputePodTunnels(podId, opts),
+        create: (podId: string, body: Record<string, unknown>, opts?: RequestOptions) =>
+          g.createComputePodTunnel(podId, body, opts),
+      },
+    };
+  }
+
+  /** SecOps & Managed Security operations (`client.secops.*`). */
+  get secops() {
+    return this.ops.secops;
+  }
+
+  /** Marketplace, Elastic Yield & Reseller operations (`client.marketplace.*`). */
+  get marketplace() {
+    return this.ops.marketplace;
   }
 
   setActingFor(ownerOrgId?: string, actionRequestId?: string): void {
@@ -443,6 +521,17 @@ export class ForwardClient {
               body: { ...req, stream: true },
               ...opts,
             }),
+        },
+      },
+      messages: {
+        create: async (req: MessageCreateRequest, opts?: RequestOptions): Promise<MessageCreateResponse> => {
+          const { data } = await api.requestJson<MessageCreateResponse>({
+            method: "POST",
+            path: "/v1/messages",
+            body: { ...req, stream: false },
+            ...opts,
+          });
+          return data;
         },
       },
     };
@@ -2033,6 +2122,347 @@ export class ForwardClient {
         const { data } = await grid.requestJson<SandboxDeleteResponse>({
           method: "DELETE",
           path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      pause: async (sandboxId: string, opts?: RequestOptions): Promise<SandboxRecord> => {
+        const { data } = await grid.requestJson<SandboxRecord>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/pause`,
+          ...opts,
+        });
+        return data;
+      },
+      resume: async (sandboxId: string, opts?: RequestOptions): Promise<SandboxRecord> => {
+        const { data } = await grid.requestJson<SandboxRecord>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/resume`,
+          ...opts,
+        });
+        return data;
+      },
+      checkpoint: async (sandboxId: string, opts?: RequestOptions): Promise<SandboxRecord> => {
+        const { data } = await grid.requestJson<SandboxRecord>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/checkpoint`,
+          ...opts,
+        });
+        return data;
+      },
+      upgradeOpenShell: async (
+        sandboxId: string,
+        req?: UpgradeOpenShellRequest,
+        opts?: RequestOptions,
+      ): Promise<SandboxRecord> => {
+        const { data } = await grid.requestJson<SandboxRecord>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/upgrade-openshell`,
+          body: { targetTier: req?.targetTier ?? "dedicated_openshell_c4a" },
+          ...opts,
+        });
+        return data;
+      },
+      listNetworks: async (opts?: RequestOptions): Promise<SandboxNetworkListResponse> => {
+        const { data } = await grid.requestJson<SandboxNetworkListResponse>({
+          method: "GET",
+          path: "/v1/sandboxes/networks",
+          ...opts,
+        });
+        return data;
+      },
+      createNetwork: async (
+        req: CreateSandboxNetworkRequest,
+        opts?: RequestOptions,
+      ): Promise<SandboxNetworkRecord> => {
+        const { data } = await grid.requestJson<SandboxNetworkRecord>({
+          method: "POST",
+          path: "/v1/sandboxes/networks",
+          body: {
+            name: req.name,
+            rules: req.rules ?? [],
+          },
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      listTunnels: async (sandboxId: string, opts?: RequestOptions): Promise<SandboxTunnelListResponse> => {
+        const { data } = await grid.requestJson<SandboxTunnelListResponse>({
+          method: "GET",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/tunnels`,
+          ...opts,
+        });
+        return data;
+      },
+      createTunnel: async (
+        sandboxId: string,
+        req: CreateSandboxTunnelRequest,
+        opts?: RequestOptions,
+      ): Promise<SandboxTunnelRecord> => {
+        const { data } = await grid.requestJson<SandboxTunnelRecord>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/tunnels`,
+          body: {
+            targetPort: req.targetPort,
+            requireAuth: req.requireAuth ?? true,
+          },
+          ...opts,
+        });
+        return data;
+      },
+      sshToken: async (
+        sandboxId: string,
+        req?: SandboxSshTokenRequest,
+        opts?: RequestOptions,
+      ): Promise<SandboxSshTokenResponse> => {
+        let body: Record<string, unknown> | undefined;
+        if (req !== undefined) {
+          body = { ...req };
+          if (req.allowedCidrs !== undefined) {
+            body.allowedCidrs = validateCidrAllowlist(req.allowedCidrs, "allowedCidrs", true);
+          }
+        }
+        const { data } = await grid.requestJson<SandboxSshTokenResponse>({
+          method: "POST",
+          path: `/v1/sandboxes/${encodeURIComponent(sandboxId)}/ssh-token`,
+          ...(body !== undefined ? { body } : {}),
+          ...opts,
+        });
+        return data;
+      },
+      capabilities: async (opts?: RequestOptions): Promise<SandboxCapabilitiesResponse> => {
+        const { data } = await grid.requestJson<SandboxCapabilitiesResponse>({
+          method: "GET",
+          path: "/v1/sandboxes/capabilities",
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get computePods() {
+    const grid = this.gridTransport;
+    return {
+      availability: async (
+        params?: ComputePodAvailabilityQuery,
+        opts?: RequestOptions,
+      ): Promise<ComputePodAvailabilityResponse> => {
+        const query: Record<string, string | number | boolean | undefined> = {};
+        if (params?.computeKind) query.computeKind = params.computeKind;
+        if (params?.capacityType) query.capacityType = params.capacityType;
+        if (params?.cloud) query.cloud = params.cloud;
+        if (params?.residency) query.residency = params.residency;
+        if (params?.sku) query.sku = params.sku;
+        if (params?.skuId) query.sku_id = params.skuId;
+        if (params?.availableOnly !== undefined) query.availableOnly = params.availableOnly;
+        if (params?.includeQuoteTokens !== undefined) query.includeQuoteTokens = params.includeQuoteTokens;
+        if (params?.placementZone) query.placement_zone = params.placementZone;
+        if (params?.allowSpot !== undefined) query.allow_spot = params.allowSpot;
+        if (params?.allowExternalMarketplaceOverflow !== undefined) {
+          query.allowExternalMarketplaceOverflow = params.allowExternalMarketplaceOverflow;
+        }
+        const { data } = await grid.requestJson<ComputePodAvailabilityResponse>({
+          method: "GET",
+          path: "/v1/compute/availability",
+          query: Object.keys(query).length ? query : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      create: async (req: CreateComputePodRequest, opts?: RequestOptions): Promise<ComputePodRecord> => {
+        validateComputePodCreateAllowlists(req);
+        const payload: CreateComputePodRequest = {
+          ...req,
+          interruptionPolicy: req.interruptionPolicy ?? "terminate",
+        };
+        const { data } = await grid.requestJson<ComputePodRecord>({
+          method: "POST",
+          path: "/v1/compute/pods",
+          body: payload,
+          idempotent: true,
+          ...opts,
+        });
+        return data;
+      },
+      list: async (params?: ComputePodListQuery, opts?: RequestOptions): Promise<ComputePodListResponse> => {
+        const query: Record<string, string | number | undefined> = {};
+        if (params?.status) query.status = params.status;
+        if (params?.computeKind) query.computeKind = params.computeKind;
+        if (params?.capacityType) query.capacityType = params.capacityType;
+        if (params?.cloud) query.cloud = params.cloud;
+        if (params?.region) query.region = params.region;
+        if (params?.limit !== undefined) query.limit = params.limit;
+        const { data } = await grid.requestJson<ComputePodListResponse>({
+          method: "GET",
+          path: "/v1/compute/pods",
+          query: Object.keys(query).length ? query : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      get: async (podId: string, opts?: RequestOptions): Promise<ComputePodRecord> => {
+        const { data } = await grid.requestJson<ComputePodRecord>({
+          method: "GET",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      delete: async (podId: string, opts?: RequestOptions): Promise<ComputePodRecord> => {
+        const { data } = await grid.requestJson<ComputePodRecord>({
+          method: "DELETE",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}`,
+          ...opts,
+        });
+        return data;
+      },
+      exec: async (
+        podId: string,
+        req: ComputePodExecRequest,
+        opts?: RequestOptions,
+      ): Promise<ComputePodExecResponse> => {
+        const body: Record<string, unknown> = {
+          command: req.command,
+          workdir: req.workdir ?? "/workspace",
+          timeoutSeconds: req.timeoutSeconds ?? 60,
+        };
+        if (req.env !== undefined) {
+          body.env = req.env;
+        }
+        const { data } = await grid.requestJson<ComputePodExecResponse>({
+          method: "POST",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}/exec`,
+          body,
+          ...opts,
+        });
+        return data;
+      },
+      logs: async (
+        podId: string,
+        params?: ComputePodLogsQuery,
+        opts?: RequestOptions,
+      ): Promise<ComputePodLogsResponse> => {
+        const query: Record<string, string | number | boolean | undefined> = {};
+        if (params?.tailLines !== undefined) query.tailLines = params.tailLines;
+        if (params?.sinceSeconds !== undefined) query.sinceSeconds = params.sinceSeconds;
+        if (params?.timestamps !== undefined) query.timestamps = params.timestamps;
+        if (params?.container) query.container = params.container;
+        const { data } = await grid.requestJson<ComputePodLogsResponse>({
+          method: "GET",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}/logs`,
+          query: Object.keys(query).length ? query : undefined,
+          ...opts,
+        });
+        return data;
+      },
+      ports: async (podId: string, opts?: RequestOptions): Promise<ComputePodPortsResponse> => {
+        const { data } = await grid.requestJson<ComputePodPortsResponse>({
+          method: "GET",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}/ports`,
+          ...opts,
+        });
+        return data;
+      },
+      sshToken: async (
+        podId: string,
+        req?: ComputePodSshTokenRequest,
+        opts?: RequestOptions,
+      ): Promise<ComputePodSshTokenResponse> => {
+        let body: Record<string, unknown> | undefined;
+        if (req !== undefined) {
+          body = { ...req };
+          if (req.allowedCidrs !== undefined) {
+            body.allowedCidrs = validateCidrAllowlist(req.allowedCidrs, "allowedCidrs", true);
+          }
+        }
+        const { data } = await grid.requestJson<ComputePodSshTokenResponse>({
+          method: "POST",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}/ssh-token`,
+          ...(body !== undefined ? { body } : {}),
+          ...opts,
+        });
+        return data;
+      },
+      listTunnels: async (podId: string, opts?: RequestOptions): Promise<ComputePodTunnelListResponse> => {
+        const { data } = await grid.requestJson<ComputePodTunnelListResponse>({
+          method: "GET",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}/tunnels`,
+          ...opts,
+        });
+        return data;
+      },
+      createTunnel: async (
+        podId: string,
+        req: CreateComputePodTunnelRequest,
+        opts?: RequestOptions,
+      ): Promise<ComputePodTunnelRecord> => {
+        validateComputePodTunnelAllowlists(req);
+        const { data } = await grid.requestJson<ComputePodTunnelRecord>({
+          method: "POST",
+          path: `/v1/compute/pods/${encodeURIComponent(podId)}/tunnels`,
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+    };
+  }
+
+  get scheduler() {
+    const grid = this.gridTransport;
+    return {
+      quote: async (req: SchedulerQuoteRequest, opts?: RequestOptions): Promise<SchedulerQuoteResponse> => {
+        const { data } = await grid.requestJson<SchedulerQuoteResponse>({
+          method: "POST",
+          path: "/v1/scheduler/quote",
+          body: req,
+          ...opts,
+        });
+        return data;
+      },
+      availability: async (
+        params?: SchedulerAvailabilityQuery,
+        opts?: RequestOptions,
+      ): Promise<SchedulerAvailabilityResponse> => {
+        const query: Record<string, string | number | boolean | undefined> = {};
+        const skuId = params?.sku_id ?? params?.skuId;
+        if (skuId) query.sku_id = skuId;
+        if (params?.sku) query.sku = params.sku;
+        const zone = params?.placement_zone ?? params?.zone ?? params?.placementZone;
+        if (zone) query.placement_zone = zone;
+        if (params?.regions !== undefined) {
+          const regionStr = Array.isArray(params.regions) ? params.regions.join(",") : params.regions;
+          if (regionStr.trim()) query.regions = regionStr;
+        }
+        if (params?.cloud) query.cloud = params.cloud;
+        if (params?.objective) query.objective = params.objective;
+        const workloadKind = params?.workload_kind ?? params?.workloadKind;
+        if (workloadKind) query.workload_kind = workloadKind;
+        const units = params?.units_requested ?? params?.unitsRequested;
+        if (units !== undefined) query.units_requested = units;
+        const gpus = params?.gpus_per_unit ?? params?.gpusPerUnit;
+        if (gpus !== undefined) query.gpus_per_unit = gpus;
+        const vcpus = params?.vcpus_per_unit ?? params?.vcpusPerUnit;
+        if (vcpus !== undefined) query.vcpus_per_unit = vcpus;
+        const allowSpot = params?.allow_spot ?? params?.allowSpot;
+        if (allowSpot !== undefined) query.allow_spot = allowSpot;
+        const sovereignP0b = params?.sovereign_p0b ?? params?.sovereignP0b;
+        if (sovereignP0b !== undefined) query.sovereign_p0b = sovereignP0b;
+        const maxRtt = params?.max_rtt_ms ?? params?.maxRttMs;
+        if (maxRtt !== undefined) query.max_rtt_ms = maxRtt;
+        if (params?.computeKind) query.computeKind = params.computeKind;
+        if (params?.capacityType) query.capacityType = params.capacityType;
+        if (params?.residency) query.residency = params.residency;
+        if (params?.availableOnly !== undefined) query.availableOnly = params.availableOnly;
+        if (params?.allowExternalMarketplaceOverflow !== undefined) {
+          query.allowExternalMarketplaceOverflow = params.allowExternalMarketplaceOverflow;
+        }
+        const { data } = await grid.requestJson<SchedulerAvailabilityResponse>({
+          method: "GET",
+          path: "/v1/compute/availability",
+          query: Object.keys(query).length ? query : undefined,
           ...opts,
         });
         return data;

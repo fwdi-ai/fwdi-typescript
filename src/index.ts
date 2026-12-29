@@ -10,6 +10,12 @@ export {
   type TokenProvider,
 } from "./auth.js";
 export {
+  isValidCidr,
+  validateCidrAllowlist,
+  validateComputePodCreateAllowlists,
+  validateComputePodTunnelAllowlists,
+} from "./cidr.js";
+export {
   DEFAULT_API_BASE_URL,
   DEFAULT_GRID_BASE_URL,
   ForwardClient,
@@ -29,4 +35,12 @@ export {
   type SleepFn,
   type TransportConfig,
 } from "./transport.js";
+export {
+  CONTRACT_SHA256,
+  CONTRACT_VERSION,
+  findGeneratedOperation,
+  GeneratedOperationsClient,
+  OPERATION_CATALOG,
+  type GeneratedOperationMeta,
+} from "./generated/index.js";
 export type * from "./types.js";

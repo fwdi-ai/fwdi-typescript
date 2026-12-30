@@ -4,6 +4,16 @@ import type { PaginationMeta, RequestOptions } from "./types.js";
 
 export type SleepFn = (ms: number) => Promise<void>;
 
+export const SDK_USER_AGENT = "fwdi-sdk-typescript/0.3.0";
+export const TARGET_REGION_HEADER = "X-Fwdi-Target-Region";
+export const EXECUTION_REGION_HEADER = "X-Fwdi-Execution-Region";
+export const RESIDENCY_MODE_HEADER = "X-Fwdi-Residency-Mode";
+
+export interface ResidencyAuditHeaders {
+  executionRegion: string | null;
+  residencyMode: string | null;
+}
+
 export interface TransportConfig {
   baseUrl: string;
   audience: string;
@@ -11,6 +21,7 @@ export interface TransportConfig {
   orgId?: string;
   actForOrg?: string;
   actionRequestId?: string;
+  targetRegion?: string;
   maxAttempts?: number;
   fetch?: FetchLike;
   sleep?: SleepFn;
@@ -42,6 +53,8 @@ export class ForwardHttpTransport {
   private readonly orgId?: string;
   private actForOrg?: string;
   private actionRequestId?: string;
+  private targetRegion?: string;
+  private _lastResidencyHeaders: ResidencyAuditHeaders = { executionRegion: null, residencyMode: null };
   private readonly maxAttempts: number;
   private readonly fetchImpl: FetchLike;
   private readonly sleepFn: SleepFn;
@@ -53,9 +66,18 @@ export class ForwardHttpTransport {
     this.orgId = cfg.orgId?.trim() || undefined;
     this.actForOrg = cfg.actForOrg?.trim() || undefined;
     this.actionRequestId = cfg.actionRequestId?.trim() || undefined;
+    this.targetRegion = cfg.targetRegion?.trim() || undefined;
     this.maxAttempts = cfg.maxAttempts ?? 3;
     this.fetchImpl = cfg.fetch ?? globalThis.fetch.bind(globalThis);
     this.sleepFn = cfg.sleep ?? defaultSleep;
+  }
+
+  get lastResidencyHeaders(): ResidencyAuditHeaders {
+    return { ...this._lastResidencyHeaders };
+  }
+
+  setTargetRegion(targetRegion?: string): void {
+    this.targetRegion = targetRegion?.trim() || undefined;
   }
 
   setActingFor(ownerOrgId?: string, actionRequestId?: string): void {
@@ -87,10 +109,14 @@ export class ForwardHttpTransport {
     const canRetry = method === "GET" || method === "PUT" || method === "DELETE" || Boolean(params.idempotent);
     const headers: Record<string, string> = {
       Accept: "application/json",
+      "User-Agent": SDK_USER_AGENT,
       ...(params.headers ?? {}),
     };
     if (this.orgId) {
       headers["X-Organization-Id"] = this.orgId;
+    }
+    if (this.targetRegion && !Object.keys(headers).some((k) => k.toLowerCase() === "x-fwdi-target-region")) {
+      headers[TARGET_REGION_HEADER] = this.targetRegion;
     }
     const effectiveActFor = params.actForOrg?.trim() || this.actForOrg;
     if (effectiveActFor) {
@@ -146,6 +172,15 @@ export class ForwardHttpTransport {
         body: requestBody,
         signal: params.signal,
       });
+
+      const execReg = resp.headers.get(EXECUTION_REGION_HEADER);
+      const resMode = resp.headers.get(RESIDENCY_MODE_HEADER);
+      if (execReg || resMode) {
+        this._lastResidencyHeaders = {
+          executionRegion: execReg,
+          residencyMode: resMode,
+        };
+      }
 
       if (resp.ok) {
         return resp;

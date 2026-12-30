@@ -197,6 +197,53 @@ import type {
 export const DEFAULT_API_BASE_URL = "https://api.fwdi.ai";
 export const DEFAULT_GRID_BASE_URL = "https://bff.fwdi.ai";
 
+export interface RegionalEndpointPair {
+  apiBaseUrl: string;
+  gridBaseUrl: string;
+}
+
+/** Resolve canonical regional API & control-plane URLs (`ENG-11160`). */
+export function resolveRegionalEndpoints(region: string, isTestEnv = false): RegionalEndpointPair | null {
+  let cleaned = region.trim().toLowerCase();
+  let testEnv = isTestEnv;
+  if (cleaned.endsWith("-test")) {
+    cleaned = cleaned.slice(0, -"-test".length);
+    testEnv = true;
+  }
+  switch (cleaned) {
+    case "eu":
+    case "eu-west-1":
+    case "europe-west4":
+    case "euw4":
+      return testEnv
+        ? { apiBaseUrl: "https://eu.api.test.fwdi.ai", gridBaseUrl: "https://eu.bff.test.fwdi.ai" }
+        : { apiBaseUrl: "https://eu.api.fwdi.ai", gridBaseUrl: "https://eu.bff.fwdi.ai" };
+    case "us":
+    case "us-west-2":
+    case "us-central1":
+    case "usc1":
+      return testEnv
+        ? { apiBaseUrl: "https://api.test.fwdi.ai", gridBaseUrl: "https://bff.test.fwdi.ai" }
+        : { apiBaseUrl: "https://us.api.fwdi.ai", gridBaseUrl: "https://us.bff.fwdi.ai" };
+    case "br":
+    case "sa-east-1":
+    case "southamerica-east1":
+    case "sae1":
+      return testEnv
+        ? { apiBaseUrl: "https://br.api.test.fwdi.ai", gridBaseUrl: "https://br.bff.test.fwdi.ai" }
+        : { apiBaseUrl: "https://br.api.fwdi.ai", gridBaseUrl: "https://br.bff.fwdi.ai" };
+    case "apac":
+    case "ap-northeast-1":
+    case "asia-northeast1":
+    case "asne1":
+      return testEnv
+        ? { apiBaseUrl: "https://apac.api.test.fwdi.ai", gridBaseUrl: "https://apac.bff.test.fwdi.ai" }
+        : { apiBaseUrl: "https://apac.api.fwdi.ai", gridBaseUrl: "https://apac.bff.fwdi.ai" };
+    default:
+      return null;
+  }
+}
+
 const DEFAULT_BATCH_TERMINAL_STATES = ["succeeded", "completed", "failed", "cancelled", "canceled", "expired"];
 const DEFAULT_AGENT_TERMINAL_STATES = [
   "succeeded",
@@ -359,6 +406,14 @@ export interface ForwardClientOptions {
   scopes?: string[];
   actForOrg?: string;
   actionRequestId?: string;
+  /** Organization home residency region (e.g. `europe-west4`, `us-central1`) for automatic regional ingress (`ENG-11160`). */
+  homeRegion?: string;
+  /** Explicit regional endpoint preset (e.g. `eu`, `us`, `br`, `apac`, `eu-test`). */
+  endpointRegion?: string;
+  /** Explicit target execution region or `"global"` forwarded as `X-Fwdi-Target-Region` (`ENG-11160`). */
+  targetRegion?: string;
+  /** Explicit placement zone override (`global`, `us`, `eu`, `br`, `apac`) forwarded as `X-Fwdi-Target-Region`. */
+  placementZone?: string;
   maxAttempts?: number;
   fetch?: FetchLike;
   sleep?: SleepFn;
@@ -369,6 +424,7 @@ export class ForwardClient {
   readonly gridBaseUrl: string;
   readonly authUrl: string;
   readonly orgId?: string;
+  readonly targetRegion?: string;
 
   readonly apiTransport: ForwardHttpTransport;
   readonly gridTransport: ForwardHttpTransport;
@@ -381,15 +437,50 @@ export class ForwardClient {
 
   constructor(opts: ForwardClientOptions = {}) {
     const env = typeof process !== "undefined" ? process.env : undefined;
-    this.baseUrl = (opts.baseUrl ?? env?.FWDI_BASE_URL ?? DEFAULT_API_BASE_URL).replace(/\/+$/, "");
+    const explicitBase = opts.baseUrl ?? env?.FWDI_BASE_URL;
+    const explicitGrid = opts.gridBaseUrl ?? env?.FWDI_GRID_URL;
+    const explicitAuth = opts.authUrl ?? env?.FWDI_AUTH_URL;
+    const presetRegion = opts.endpointRegion?.trim() || env?.FWDI_REGION?.trim() || undefined;
+    const resolvedTarget =
+      opts.targetRegion?.trim() ||
+      opts.placementZone?.trim() ||
+      env?.FWDI_TARGET_REGION?.trim() ||
+      env?.FWDI_PLACEMENT_ZONE?.trim() ||
+      undefined;
+    this.targetRegion = resolvedTarget;
+
+    const isTestEnv =
+      Boolean(explicitBase?.includes("test.")) ||
+      Boolean(explicitGrid?.includes("test.")) ||
+      Boolean(explicitAuth?.includes("test.")) ||
+      Boolean(presetRegion?.toLowerCase().endsWith("-test"));
+
+    const targetPair = resolvedTarget ? resolveRegionalEndpoints(resolvedTarget, isTestEnv) : null;
+    const presetPair = presetRegion ? resolveRegionalEndpoints(presetRegion, isTestEnv) : null;
+    const homePair = opts.homeRegion?.trim() ? resolveRegionalEndpoints(opts.homeRegion, isTestEnv) : null;
+
+    this.baseUrl = (
+      explicitBase ??
+      targetPair?.apiBaseUrl ??
+      presetPair?.apiBaseUrl ??
+      homePair?.apiBaseUrl ??
+      DEFAULT_API_BASE_URL
+    ).replace(/\/+$/, "");
     this.gridBaseUrl = (
-      opts.gridBaseUrl ??
-      env?.FWDI_GRID_URL ??
-      (this.baseUrl.includes("test.") ? "https://bff.test.fwdi.ai" : DEFAULT_GRID_BASE_URL)
+      explicitGrid ??
+      targetPair?.gridBaseUrl ??
+      presetPair?.gridBaseUrl ??
+      homePair?.gridBaseUrl ??
+      (this.baseUrl.includes("eu.api.test.")
+        ? "https://eu.bff.test.fwdi.ai"
+        : this.baseUrl.includes("eu.api.")
+          ? "https://eu.bff.fwdi.ai"
+          : this.baseUrl.includes("test.")
+            ? "https://bff.test.fwdi.ai"
+            : DEFAULT_GRID_BASE_URL)
     ).replace(/\/+$/, "");
     this.authUrl = (
-      opts.authUrl ??
-      env?.FWDI_AUTH_URL ??
+      explicitAuth ??
       (this.baseUrl.includes("test.") ? "https://auth.test.fwdi.ai" : DEFAULT_AUTH_URL)
     ).replace(/\/+$/, "");
     this.orgId = opts.orgId ?? env?.FWDI_ORG_ID;
@@ -422,6 +513,7 @@ export class ForwardClient {
       audience: this.baseUrl,
       tokenProvider: provider,
       orgId: this.orgId,
+      targetRegion: this.targetRegion,
       maxAttempts: opts.maxAttempts,
       fetch: opts.fetch,
       sleep: opts.sleep,
@@ -433,6 +525,7 @@ export class ForwardClient {
       orgId: this.orgId,
       actForOrg: opts.actForOrg,
       actionRequestId: opts.actionRequestId,
+      targetRegion: this.targetRegion,
       maxAttempts: opts.maxAttempts,
       fetch: opts.fetch,
       sleep: opts.sleep,

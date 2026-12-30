@@ -66,7 +66,7 @@ export class ForwardApiError extends Error {
 
   get cliExitCode(): CliExitCode {
     if (this.statusCode === 401) return CliExitCode.AUTH;
-    if (this.statusCode === 403) return CliExitCode.ENTITLEMENT;
+    if (this.statusCode === 403 || this.statusCode === 421) return CliExitCode.ENTITLEMENT;
     if (this.statusCode === 404) return CliExitCode.NOT_FOUND;
     if (this.statusCode === 409 || this.statusCode === 412) {
       const detailCode =
@@ -154,6 +154,7 @@ export async function parseApiError(response: Response): Promise<ForwardApiError
       404: "NOT_FOUND",
       409: "CONFLICT",
       412: "PRECONDITION_FAILED",
+      421: "RESIDENCY_MISDIRECTED",
       422: "VALIDATION_ERROR",
       429: "RATE_LIMITED",
       503: "SERVICE_UNAVAILABLE",

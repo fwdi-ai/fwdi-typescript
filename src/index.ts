@@ -41,6 +41,14 @@ export {
   findGeneratedOperation,
   GeneratedOperationsClient,
   OPERATION_CATALOG,
+  type CreateScheduledIdleWindowRequest,
+  type ElasticYieldClusterPolicy,
+  type ElasticYieldKillSwitchReceipt,
+  type ElasticYieldReclaimReceipt,
+  type GeneratedCallOptions,
   type GeneratedOperationMeta,
+  type ListScheduledIdleWindowsResponse,
+  type ScheduledIdleWindow,
+  type UpdateElasticYieldPolicyRequest,
 } from "./generated/index.js";
 export type * from "./types.js";

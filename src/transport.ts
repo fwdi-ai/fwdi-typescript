@@ -4,7 +4,7 @@ import type { PaginationMeta, RequestOptions } from "./types.js";
 
 export type SleepFn = (ms: number) => Promise<void>;
 
-export const SDK_USER_AGENT = "fwdi-sdk-typescript/0.4.0";
+export const SDK_USER_AGENT = "fwdi-sdk-typescript/0.4.1";
 export const TARGET_REGION_HEADER = "X-Fwdi-Target-Region";
 export const EXECUTION_REGION_HEADER = "X-Fwdi-Execution-Region";
 export const RESIDENCY_MODE_HEADER = "X-Fwdi-Residency-Mode";

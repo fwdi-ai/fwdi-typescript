@@ -11,7 +11,17 @@ import {
   validateComputePodTunnelAllowlists,
 } from "./cidr.js";
 import { ForwardApiError, maskSecret, redactSecrets } from "./errors.js";
-import { GeneratedOperationsClient } from "./generated/index.js";
+import {
+  GeneratedOperationsClient,
+  type CreateScheduledIdleWindowRequest,
+  type ElasticYieldClusterPolicy,
+  type ElasticYieldKillSwitchReceipt,
+  type ElasticYieldReclaimReceipt,
+  type GeneratedCallOptions,
+  type ListScheduledIdleWindowsResponse,
+  type ScheduledIdleWindow,
+  type UpdateElasticYieldPolicyRequest,
+} from "./generated/index.js";
 import { ForwardHttpTransport, type SleepFn } from "./transport.js";
 import type {
   AddFederationRuleRequest,
@@ -577,6 +587,58 @@ export class ForwardClient {
   /** Marketplace, Elastic Yield & Reseller operations (`client.marketplace.*`). */
   get marketplace() {
     return this.ops.marketplace;
+  }
+
+  /**
+   * Ergonomic typed Elastic Yield resource (`client.elasticYield.*`) covering Mode 1A dynamic
+   * policies, Mode 1B scheduled idle lending windows, reclaim, and emergency kill-switch.
+   */
+  get elasticYield() {
+    const marketplace = this.ops.marketplace;
+    return {
+      getPolicy: (clusterId: string, opts?: GeneratedCallOptions): Promise<ElasticYieldClusterPolicy> =>
+        marketplace.getElasticYieldPolicy(clusterId, opts) as unknown as Promise<ElasticYieldClusterPolicy>,
+      updatePolicy: (
+        clusterId: string,
+        req: UpdateElasticYieldPolicyRequest,
+        opts?: GeneratedCallOptions,
+      ): Promise<ElasticYieldClusterPolicy> =>
+        marketplace.updateElasticYieldPolicy(clusterId, req, opts) as unknown as Promise<ElasticYieldClusterPolicy>,
+      reclaim: (clusterId: string, opts?: GeneratedCallOptions): Promise<ElasticYieldReclaimReceipt> =>
+        marketplace.reclaimElasticYieldCluster(clusterId, opts) as unknown as Promise<ElasticYieldReclaimReceipt>,
+      killSwitch: (clusterId: string, opts?: GeneratedCallOptions): Promise<ElasticYieldKillSwitchReceipt> =>
+        marketplace.triggerElasticYieldClusterKillSwitch(
+          clusterId,
+          opts,
+        ) as unknown as Promise<ElasticYieldKillSwitchReceipt>,
+      windows: {
+        list: (clusterId: string, opts?: GeneratedCallOptions): Promise<ListScheduledIdleWindowsResponse> =>
+          marketplace.listElasticYieldScheduledWindows(
+            clusterId,
+            opts,
+          ) as unknown as Promise<ListScheduledIdleWindowsResponse>,
+        create: (
+          clusterId: string,
+          req: CreateScheduledIdleWindowRequest,
+          opts?: GeneratedCallOptions,
+        ): Promise<ScheduledIdleWindow> =>
+          marketplace.createElasticYieldScheduledWindow(
+            clusterId,
+            req,
+            opts,
+          ) as unknown as Promise<ScheduledIdleWindow>,
+        cancel: (
+          clusterId: string,
+          windowId: string,
+          opts?: GeneratedCallOptions,
+        ): Promise<ScheduledIdleWindow> =>
+          marketplace.cancelElasticYieldScheduledWindow(
+            clusterId,
+            windowId,
+            opts,
+          ) as unknown as Promise<ScheduledIdleWindow>,
+      },
+    };
   }
 
   setActingFor(ownerOrgId?: string, actionRequestId?: string): void {

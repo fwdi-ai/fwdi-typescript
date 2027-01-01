@@ -70,6 +70,14 @@ function collectNamespaceMethods(checker, type, prefix, out, depth = 0) {
     if (propName.startsWith("_")) continue;
     const decl = prop.valueDeclaration ?? prop.declarations?.[0];
     if (!decl) continue;
+    const modifiers = ts.canHaveModifiers(decl) ? ts.getModifiers(decl) : undefined;
+    if (
+      modifiers?.some(
+        (m) => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.ProtectedKeyword,
+      )
+    ) {
+      continue;
+    }
     const propType = checker.getTypeOfSymbolAtLocation(prop, decl);
     const sigs = propType.getCallSignatures();
     const fullPath = `${prefix}.${propName}`;
@@ -109,6 +117,7 @@ function main() {
     "gridBaseUrl",
     "authUrl",
     "orgId",
+    "targetRegion",
     "apiTransport",
     "gridTransport",
     "authTransport",
@@ -259,7 +268,7 @@ function main() {
               : "const";
     const doc = ts.displayPartsToString(resolved.getDocumentationComment(checker)).trim();
     const entry = { name: sym.getName(), kind, srcFile, doc };
-    if (srcFile === "types.ts") {
+    if (srcFile === "types.ts" || srcFile === "types.gen.ts") {
       typeExports.push(entry);
     } else {
       authExports.push(entry);
@@ -308,7 +317,7 @@ function main() {
     `description: "All ${typeExports.length} request, response, and pagination types exported by @fwdi/sdk v${version}."`,
     "---",
     "",
-    `Generated directly from \`src/types.ts\` (\`@fwdi/sdk@${version}\`). Import any type directly from \`@fwdi/sdk\`.`,
+    `Generated directly from \`src/types.ts\` and \`src/generated/types.gen.ts\` (\`@fwdi/sdk@${version}\`). Import any type directly from \`@fwdi/sdk\`.`,
     "",
     "| Type | Kind |",
     "| :--- | :--- |",

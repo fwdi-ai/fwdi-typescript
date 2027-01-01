@@ -1,0 +1,65 @@
+name: Nightly Live-TEST Parity (@fwdi/sdk)
+
+on:
+  schedule:
+    - cron: "40 6 * * *" # 06:40 UTC daily
+  workflow_dispatch:
+    inputs:
+      require_all_scopes:
+        description: Fail if the TEST service account lacks any expanded read-only scope
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fwdi-typescript-live-test-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.repository == 'fwdi-ai/fwdi-typescript'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restrict nightly qualification to accepted branches
+        run: test "$GITHUB_REF" = refs/heads/test || test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Build and pack candidate tarball
+        id: pack
+        run: |
+          test "$(node -p 'require("./package.json").name')" = '@fwdi/sdk'
+          npm ci --ignore-scripts
+          npm run build
+          version=$(node -p 'require("./package.json").version')
+          package="fwdi-sdk-$version.tgz"
+          npm pack --ignore-scripts
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$package" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-candidate
+          path: fwdi-sdk-*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  qualify:
+    needs: candidate
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/qualify-test.yml
+    with:
+      sha256: ${{ needs.candidate.outputs.sha256 }}
+      version: ${{ needs.candidate.outputs.version }}
+      require_all_scopes: ${{ inputs.require_all_scopes == true }}

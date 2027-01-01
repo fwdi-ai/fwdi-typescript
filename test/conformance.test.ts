@@ -38,11 +38,11 @@ const suite = JSON.parse(readFileSync(suitePath, "utf-8")) as {
 };
 
 describe("Shared Conformance Suite (v1) & Generated SDK Parity", () => {
-  it("loads at least 20 conformance vectors and exposes full 596-operation contract catalog", () => {
+  it("loads at least 20 conformance vectors and exposes full 626-operation contract catalog", () => {
     expect(suite.vectors.length).toBeGreaterThanOrEqual(20);
     expect(CONTRACT_VERSION.length).toBeGreaterThan(0);
-    expect(CONTRACT_SHA256).toBe("a220a65b3b25aeded602747a3b01dd335908fa3b6f681845b4177c2b4965037a");
-    expect(OPERATION_CATALOG.length).toBe(596);
+    expect(CONTRACT_SHA256).toBe("54752c23aab50d7c49e599e7f6b1e4fe3c4dd452fe5e728bbf53452e7b72cbbc");
+    expect(OPERATION_CATALOG.length).toBe(626);
     const client = new ForwardClient({ apiKey: "fwk_test_key" });
     expect(typeof client.ops.clusters.listClusters).toBe("function");
     expect(typeof client.pods.list).toBe("function");

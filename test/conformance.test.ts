@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  CONTRACT_SHA256,
   CONTRACT_VERSION,
   ForwardApiError,
   ForwardClient,
@@ -37,15 +38,24 @@ const suite = JSON.parse(readFileSync(suitePath, "utf-8")) as {
 };
 
 describe("Shared Conformance Suite (v1) & Generated SDK Parity", () => {
-  it("loads at least 20 conformance vectors and exposes full contract catalog", () => {
+  it("loads at least 20 conformance vectors and exposes full 596-operation contract catalog", () => {
     expect(suite.vectors.length).toBeGreaterThanOrEqual(20);
     expect(CONTRACT_VERSION.length).toBeGreaterThan(0);
-    expect(OPERATION_CATALOG.length).toBeGreaterThanOrEqual(500);
+    expect(CONTRACT_SHA256).toBe("a220a65b3b25aeded602747a3b01dd335908fa3b6f681845b4177c2b4965037a");
+    expect(OPERATION_CATALOG.length).toBe(596);
     const client = new ForwardClient({ apiKey: "fwk_test_key" });
     expect(typeof client.ops.clusters.listClusters).toBe("function");
     expect(typeof client.pods.list).toBe("function");
     expect(typeof client.secops.querySecopsLakeEvents).toBe("function");
     expect(typeof client.marketplace.createGrant).toBe("function");
+    expect(typeof client.marketplace.listElasticYieldScheduledWindows).toBe("function");
+    expect(typeof client.marketplace.createElasticYieldScheduledWindow).toBe("function");
+    expect(typeof client.marketplace.cancelElasticYieldScheduledWindow).toBe("function");
+    expect(typeof client.marketplace.triggerElasticYieldClusterKillSwitch).toBe("function");
+    expect(typeof client.elasticYield.windows.list).toBe("function");
+    expect(typeof client.elasticYield.windows.create).toBe("function");
+    expect(typeof client.elasticYield.windows.cancel).toBe("function");
+    expect(typeof client.elasticYield.killSwitch).toBe("function");
   });
 
   for (const vec of suite.vectors) {

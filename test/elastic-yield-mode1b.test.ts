@@ -115,9 +115,9 @@ function sampleWindow(overrides: Partial<ScheduledIdleWindow> = {}): ScheduledId
 }
 
 describe("Elastic Yield Mode 1B Scheduled Windows & Kill-Switch SDK", () => {
-  it("registers all 4 Mode 1B & Kill-Switch operations in the 596-operation catalog", () => {
-    expect(OPERATION_CATALOG.length).toBe(596);
-    expect(CONTRACT_SHA256).toBe("a220a65b3b25aeded602747a3b01dd335908fa3b6f681845b4177c2b4965037a");
+  it("registers all 4 Mode 1B & Kill-Switch operations in the 609-operation catalog", () => {
+    expect(OPERATION_CATALOG.length).toBe(609);
+    expect(CONTRACT_SHA256).toBe("2c44f8325a807fa4358541230948e479856a508d2cebac0b58534d9aac67c648");
     expect(OPERATION_CATALOG.filter((op) => op.area === "marketplace").length).toBe(37);
 
     const listOp = findGeneratedOperation("listElasticYieldScheduledWindows");
@@ -459,11 +459,11 @@ describe("Elastic Yield Mode 1B Scheduled Windows & Kill-Switch SDK", () => {
       expect(overview).not.toContain("transports.");
       expect(clientDoc).not.toContain("transports.");
 
-      // Exact 596 generated ops under client.ops, 37 under client.marketplace, 7 under client.elasticYield
+      // Exact 609 generated ops under client.ops, 37 under client.marketplace, 7 under client.elasticYield
       const opsMatches = clientDoc.match(/^### `client\.ops\./gm) ?? [];
       const marketplaceMatches = clientDoc.match(/^### `client\.marketplace\./gm) ?? [];
       const elasticYieldMatches = clientDoc.match(/^### `client\.elasticYield\./gm) ?? [];
-      expect(opsMatches.length).toBe(596);
+      expect(opsMatches.length).toBe(609);
       expect(marketplaceMatches.length).toBe(37);
       expect(elasticYieldMatches.length).toBe(7);
 
